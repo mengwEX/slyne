@@ -1,4 +1,5 @@
 mod config;
+mod desktop;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -21,13 +22,18 @@ use std::{
     about = "A direct-by-default split proxy for development tools"
 )]
 struct Args {
-    #[arg(long, global = true, default_value = "relay.toml")]
-    config: PathBuf,
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Control the desktop app from a terminal or an agent.
+    Desktop {
+        #[command(subcommand)]
+        action: desktop::Action,
+    },
     /// Create an example config without overwriting an existing file.
     Init,
     /// Report whether the configured loopback port is reachable.
@@ -55,6 +61,9 @@ enum Cmd {
 }
 fn main() {
     let args = Args::parse();
+    if let Cmd::Desktop { action } = args.cmd {
+        std::process::exit(desktop::execute(action, args.config));
+    }
     let json = matches!(
         args.cmd,
         Cmd::Status { json: true } | Cmd::Check { json: true, .. }
@@ -73,18 +82,19 @@ fn main() {
     }
 }
 fn execute(args: Args) -> Result<()> {
+    let config_path = args.config.unwrap_or_else(|| PathBuf::from("relay.toml"));
     if matches!(args.cmd, Cmd::Init) {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&args.config)
+            .open(&config_path)
             .context("无法创建配置；已有文件不会被覆盖")?;
         file.write_all(include_bytes!("../relay.example.toml"))?;
-        println!("已创建 {}。请先配置 Mihomo 和订阅。", args.config.display());
+        println!("已创建 {}。请先配置 Mihomo 和订阅。", config_path.display());
         return Ok(());
     }
-    let file = std::fs::read_to_string(&args.config)
+    let file = std::fs::read_to_string(&config_path)
         .context("未读取到 relay.toml；先运行 relay-rs init")?;
     let settings: Settings = toml::from_str(&file)
         .map_err(|_| anyhow::anyhow!("relay.toml 无法解析，请检查键名、引号和数组"))?;

@@ -816,6 +816,7 @@ dependencies = [
  "serde_yaml_ng",
  "tempfile",
  "toml",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

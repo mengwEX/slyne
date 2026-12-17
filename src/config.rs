@@ -76,6 +76,7 @@ pub struct Settings {
     pub select_node: usize,
     pub direct_apps: Vec<String>,
     pub proxy_apps: Vec<String>,
+    pub selected_app_paths: Vec<String>,
     pub direct_domains: Vec<String>,
     pub proxy_domains: Vec<String>,
     pub foreign_geosite: bool,
@@ -92,6 +93,7 @@ impl Default for Settings {
             select_node: 1,
             direct_apps: DEFAULT_GAME.iter().map(|s| s.to_string()).collect(),
             proxy_apps: vec!["codex.exe".into()],
+            selected_app_paths: Vec::new(),
             direct_domains: Vec::new(),
             proxy_domains: Vec::new(),
             foreign_geosite: false,
@@ -114,34 +116,7 @@ pub fn load_nodes(s: &Settings) -> Result<(Vec<Value>, usize)> {
             std::fs::File::open(p).context("无法打开本地订阅文件")?,
         )?)
     } else if let Ok(link) = std::env::var("RELAY_SUBSCRIPTION_URL") {
-        let link = reqwest::Url::parse(&link).map_err(|_| anyhow::anyhow!("订阅 URL 无效"))?;
-        ensure!(
-            link.scheme() == "https" && link.username().is_empty() && link.password().is_none(),
-            "订阅必须使用 HTTPS，且不应带 URL 用户名或密码"
-        );
-        let mut builder = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .user_agent("Relay-RS/0.1")
-            .https_only(true)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none());
-        if let Some(ref proxy) = s.bootstrap_proxy {
-            builder = builder.proxy(
-                reqwest::Proxy::all(proxy).map_err(|_| anyhow::anyhow!("订阅下载代理地址无效"))?,
-            );
-        }
-        let response = builder
-            .build()?
-            .get(link)
-            .send()
-            .map_err(|e| e.without_url())
-            .context("无法下载订阅")?;
-        ensure!(
-            response.status().is_success(),
-            "订阅返回 HTTP {}；请使用直接返回节点配置的订阅链接",
-            response.status()
-        );
-        Some(read_bounded(response)?)
+        Some(download_subscription(&link, s.bootstrap_proxy.as_deref())?)
     } else {
         None
     };
@@ -155,7 +130,38 @@ pub fn load_nodes(s: &Settings) -> Result<(Vec<Value>, usize)> {
     sanitize_nodes(all)
 }
 
-fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
+pub fn download_subscription(link: &str, bootstrap_proxy: Option<&str>) -> Result<Vec<u8>> {
+    let link = reqwest::Url::parse(link).map_err(|_| anyhow::anyhow!("订阅 URL 无效"))?;
+    ensure!(
+        link.scheme() == "https" && link.username().is_empty() && link.password().is_none(),
+        "订阅必须使用 HTTPS，且不应带 URL 用户名或密码"
+    );
+    let mut builder = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent("Relay-RS/0.1")
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(proxy) = bootstrap_proxy {
+        builder = builder.proxy(
+            reqwest::Proxy::all(proxy).map_err(|_| anyhow::anyhow!("订阅下载代理地址无效"))?,
+        );
+    }
+    let response = builder
+        .build()?
+        .get(link)
+        .send()
+        .map_err(|e| e.without_url())
+        .context("无法下载订阅")?;
+    ensure!(
+        response.status().is_success(),
+        "订阅返回 HTTP {}；请使用直接返回节点配置的订阅链接",
+        response.status()
+    );
+    read_bounded(response)
+}
+
+pub fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
     let mut b = Vec::new();
     reader
         .take(MAX_BYTES + 1)
