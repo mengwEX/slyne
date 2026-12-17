@@ -109,6 +109,7 @@ fn new_source(s: &State, t: Tone) -> El {
         s.ready(),
         true,
         |s, _| {
+            super::provider_flow::clear_input(s);
             s.source_form = true;
             s.source_label = rune::TextEdit::new("");
             s.open_screen(Screen::Sources);
@@ -116,7 +117,7 @@ fn new_source(s: &State, t: Tone) -> El {
     )
 }
 fn source_form(s: &State, t: Tone) -> El {
-    col()
+    let form = col()
         .key("source-add-form")
         .w_full()
         .gap(12.)
@@ -124,7 +125,14 @@ fn source_form(s: &State, t: Tone) -> El {
         .child(
             copy(
                 t,
-                "Name this source, then choose its subscription file.",
+                if s.provider
+                    .caps
+                    .is_some_and(|c| c.https_import && c.address_stored == Some(false))
+                {
+                    "Use a subscription address or choose a local file."
+                } else {
+                    "Name this source, then choose its subscription file."
+                },
                 BODY,
                 t.muted,
             )
@@ -142,29 +150,37 @@ fn source_form(s: &State, t: Tone) -> El {
                 .fill(t.layer)
                 .border(1., t.edge)
                 .radius(4.),
-        )
-        .child(
-            row()
-                .gap(8.)
-                .child(button(
-                    "source-file-add",
-                    "Choose file",
-                    Some(Icon::Import),
-                    t,
-                    s.ready() && crate::valid_source_label(s.source_label.text.trim()),
-                    true,
-                    |s, tx| s.source_dialog(tx, None),
-                ))
-                .child(button(
-                    "cancel-source",
-                    "Cancel",
-                    None,
-                    t,
-                    s.sources.as_ref().is_some_and(|a| !a.is_empty()),
-                    false,
-                    |s, _| s.source_form = false,
-                )),
-        )
+        );
+    let form = if let Some(add) = super::provider_flow::add(s, t) {
+        form.child(add)
+    } else {
+        form
+    };
+    form.child(
+        row()
+            .gap(8.)
+            .child(button(
+                "source-file-add",
+                "Choose file",
+                Some(Icon::Import),
+                t,
+                s.ready() && crate::valid_source_label(s.source_label.text.trim()),
+                true,
+                |s, tx| s.source_dialog(tx, None),
+            ))
+            .child(button(
+                "cancel-source",
+                "Cancel",
+                None,
+                t,
+                s.sources.as_ref().is_some_and(|a| !a.is_empty()),
+                false,
+                |s, _| {
+                    super::provider_flow::clear_input(s);
+                    s.source_form = false;
+                },
+            )),
+    )
 }
 pub(super) fn source_workspace(s: &State, t: Tone, sources: &[Source], compact: bool) -> El {
     let mut out = page()
@@ -274,6 +290,7 @@ pub(super) fn source_workspace(s: &State, t: Tone, sources: &[Source], compact: 
                 t.muted,
             ))
             .on_press(move |s: &mut State| {
+                super::provider_flow::clear_input(s);
                 s.source_form = false;
                 s.source_focus = if current { None } else { Some(id.clone()) };
             }),
@@ -316,6 +333,9 @@ pub(super) fn source_workspace(s: &State, t: Tone, sources: &[Source], compact: 
                             move |s, tx| s.source_dialog(tx, Some(id.clone())),
                         )),
                 );
+            if let Some(form) = super::provider_flow::refresh(s, t, &src.id) {
+                detail = detail.child(form);
+            }
             if let Some(plan) = plan {
                 detail = detail.child(super::plan_section(s, t, src, plan));
             } else {

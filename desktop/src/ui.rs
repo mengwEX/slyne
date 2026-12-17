@@ -1,5 +1,7 @@
 #[path = "browser_rules.rs"]
 pub(crate) mod browser_rules;
+#[path = "provider_flow.rs"]
+pub(crate) mod provider_flow;
 #[path = "workspace.rs"]
 mod workspace;
 use super::{AppFilter, Application, Call, Job, Screen, SettingsSection, State, brand};
@@ -92,7 +94,12 @@ fn button(
     f: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     let label = t.lang.text(label);
-    let is_primary = emph && enabled && matches!(key, "new-source" | "source-file-add" | "power");
+    let is_primary = emph
+        && enabled
+        && matches!(
+            key,
+            "new-source" | "source-file-add" | "source-url-submit" | "power"
+        );
     let fg = if !enabled {
         t.dim
     } else if is_primary {
@@ -472,7 +479,7 @@ fn plan_section(
                     .unwrap_or_else(not_reported),
             ))
             .child(field(
-                "Imported",
+                "Metadata read",
                 crate::allowance::utc(plan.observed_at_unix).unwrap_or_else(not_reported),
             ))
             .child(

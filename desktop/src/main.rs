@@ -66,6 +66,7 @@ struct State {
     source_selection: Option<NodeSelection>,
     source_focus: Option<String>,
     source_form: bool,
+    provider: ui::provider_flow::Model,
     plan_details_for: Option<String>,
     source_label: rune::TextEdit,
     busy: bool,
@@ -106,6 +107,7 @@ impl Default for State {
             source_selection: None,
             source_focus: None,
             source_form: false,
+            provider: Default::default(),
             plan_details_for: None,
             source_label: rune::TextEdit::new(""),
             busy: false,
@@ -120,6 +122,7 @@ impl Default for State {
 #[derive(Clone, Copy, PartialEq)]
 enum Job {
     Browser(ui::browser_rules::Op),
+    Remote(ui::provider_flow::Operation),
     Refresh,
     Import,
     Sources,
@@ -154,7 +157,7 @@ impl State {
             self.traffic = None;
             self.history.clear();
             self.telemetry_state = None;
-            self.subscription = SecretInput::new("");
+            ui::provider_flow::clear_input(self);
             self.message = "";
             self.poll_telemetry();
         }
@@ -185,6 +188,7 @@ impl State {
         if visible {
             self.poll_telemetry();
         } else {
+            ui::provider_flow::clear_input(self);
             self.traffic = None;
             self.history.clear();
             self.telemetry_state = None;
@@ -456,7 +460,15 @@ impl State {
     fn finish(&mut self, job: Job, outcome: Completion, tx: &mut Tx) {
         self.busy = false;
         let success = outcome.primary.as_ref().is_ok_and(|r| r.ok);
+        let remote_ok = outcome
+            .primary
+            .as_ref()
+            .ok()
+            .is_some_and(|r| ui::provider_flow::confirmed(&self.provider, r));
         self.message = match (&outcome.primary, job) {
+            (_, Job::Remote(op)) => {
+                ui::provider_flow::result(self, op, outcome.primary.as_ref().map_err(|e| *e))
+            }
             (_, Job::Browser(op)) => self
                 .browser
                 .finish(op, outcome.primary.as_ref().map_err(|e| *e)),
@@ -483,19 +495,25 @@ impl State {
         }
         let inventory = if matches!(
             job,
-            Job::Sources | Job::ImportSource | Job::ImportPlan | Job::SelectNode
+            Job::Sources | Job::ImportSource | Job::ImportPlan | Job::SelectNode | Job::Remote(_)
         ) {
             outcome.primary.as_ref().ok()
         } else {
             outcome.sources.as_ref().and_then(|v| v.as_ref().ok())
         };
-        if let Some(reply) = inventory.filter(|r| r.ok && r.sources.is_some()) {
+        if let Some(reply) = inventory.filter(|r| {
+            r.ok && r.sources.is_some() && (!matches!(job, Job::Remote(_)) || remote_ok)
+        }) {
+            self.provider.caps = reply.source_capabilities;
             self.sources = reply.sources.clone();
             self.source_selection = reply.selection.clone();
             if job == Job::ImportSource {
                 self.source_form = false;
                 self.source_label = rune::TextEdit::new("");
             }
+        }
+        if matches!(job, Job::Remote(_)) {
+            self.provider.pending = None;
         }
         if let Some(status) = outcome.status {
             self.status = status.ok();

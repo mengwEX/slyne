@@ -44,6 +44,32 @@ impl Locale {
         }
         match source {
             "Overview" => "概览",
+            "Metadata read" => "信息读取时间",
+            "Could not verify this refresh. Reload the source list to check." => {
+                "未能确认本次更新，请重新读取来源以核对。"
+            }
+            "Use a subscription address or choose a local file." => {
+                "输入订阅地址，或选取本地文件。"
+            }
+            "Private HTTPS subscription address" => "HTTPS 订阅地址（保密）",
+            "Used once; the subscription address is not saved." => "仅本次使用，不保存订阅地址。",
+            "Add from address" => "从地址添加",
+            "Refresh from address" => "从地址更新",
+            "Cancel refresh" => "取消更新",
+            "Refresh now" => "立即更新",
+            "Source refreshed. Address not saved." => "代理源已更新，未保存订阅地址。",
+            "Refresh failed. Previously saved source data was not replaced." => {
+                "更新失败，原有代理源数据未被替换。"
+            }
+            "The response did not contain a usable source. Nothing was replaced." => {
+                "返回内容不是可用的代理源，未替换原数据。"
+            }
+            "The source changed during refresh. Your newer settings were kept." => {
+                "更新期间代理源已被修改，已保留较新的设置。"
+            }
+            "Use an HTTPS address without embedded credentials or fragments." => {
+                "请使用 HTTPS 地址，不要在域名前嵌入用户名、密码，也不要含 # 片段。"
+            }
             "Profile actions" => "配置操作",
             "Profile ID" => "配置标识",
             "Use letters, digits, hyphens or underscores for the profile ID." => {

@@ -17,7 +17,7 @@ It sends the same local requests the CLI exposes; subscription inputs go to stdi
 arguments, and the GUI does not display the companion's untrusted diagnostics. The optional
 `--config <path>` must name the same profile used by the CLI.
 
-- **Import:** paste a subscription URL or choose a local file.
+- **Import:** name a source and enter a one-use, concealed HTTPS address or choose a local file. Remote import/refresh is shown only if the companion declares the capability.
 - **Applications:** select apps from the running/saved list or use the native file picker.
   The current local-listener backend saves the choice but does **not** capture traffic from selected
   applications. Do not treat this as proof that games or other processes were redirected.
@@ -28,7 +28,7 @@ arguments, and the GUI does not display the companion's untrusted diagnostics. T
   In the selected source, expand **Plan details** and choose **Import plan metadata** to import
   an explicitly chosen local metadata file. Remaining may be calculated only from provider-reported
   total and use. Missing information stays unreported; valid zero stays zero. UTC is displayed
-  explicitly. This action does not sign in to any provider or fetch live account information.
+  explicitly. This **offline metadata import** does not sign in or fetch an account. For a compatible source use **Refresh from address** to fetch nodes and any plan fields the provider returns; no address is retained or polled.
 - **Activity:** with an explicitly enabled diagnostics listener, the UI reads redacted real
   connections, observed direct/proxy routes, uploaded/downloaded bytes, rates, and typed samples
   for **this listener only**. It does not report activity for applications or connections that
