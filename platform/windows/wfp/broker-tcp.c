@@ -124,3 +124,21 @@ fail:
     free(records);
     return INVALID_SOCKET;
 }
+
+#ifdef RELAY_BROKER_PROBE_TEST
+int main(void) {
+    WSADATA ws;
+    SOCKET plain;
+    int result = 0;
+    if (WSAStartup(MAKEWORD(2,2), &ws)) return 20;
+    plain = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (plain == INVALID_SOCKET) result = 21;
+    else {
+        SOCKET denied = relay_wfp_connect_socks(plain, 17891);
+        if (denied != INVALID_SOCKET) { closesocket(denied); result = 22; }
+        closesocket(plain);
+    }
+    WSACleanup();
+    return result;
+}
+#endif

@@ -27,3 +27,7 @@ jobs:
           cl /nologo /W4 /std:c11 /DRELAY_WFP_PROBE_TEST platform\windows\wfp\backend-wfp.c /Fe:wfp-probe.exe fwpuclnt.lib
           if errorlevel 1 exit /b 1
           wfp-probe.exe "%SystemRoot%\System32\cmd.exe"
+          if errorlevel 1 exit /b 1
+          cl /nologo /W4 /std:c11 /D_WIN32_WINNT=0x0A00 /DRELAY_BROKER_PROBE_TEST platform\windows\wfp\broker-tcp.c /Fe:wfp-broker-probe.exe ws2_32.lib
+          if errorlevel 1 exit /b 1
+          wfp-broker-probe.exe
