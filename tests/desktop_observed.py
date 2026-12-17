@@ -67,7 +67,7 @@ def run(a):
                             assert fx.exact(f,len(fx.MESSAGE))==fx.MESSAGE
                 ten=threading.Thread(target=generate,daemon=True);ten.start()
                 try:
-                    overview=show([],"overview-observed",7.0)
+                    overview=show([],"overview-observed",a.history_seconds)
                     rates=[x for x in overview if re.fullmatch(r"[0-9.]+ (?:[KMGT]i)?B/s",x)]
                     assert len(rates)==2 and all(float(r.split()[0])>0 for r in rates),overview
                     assert {"Local listener observed","Now","−60 s"}<=set(overview),overview
@@ -96,4 +96,6 @@ def run(a):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     for flag in ["gui","cli","engine","fixture","out"]:p.add_argument("--"+flag,type=Path,required=flag!="out")
-    run(p.parse_args())
+    p.add_argument("--history-seconds", type=float, default=7., help="Use 65 to fill the complete one-minute observation window.")
+    args=p.parse_args();assert 7<=args.history_seconds<=120
+    run(args)

@@ -3,6 +3,9 @@ use std::{collections::HashMap, sync::OnceLock};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Icon {
+    Edit,
+    Trash,
+    More,
     Overview,
     Sources,
     Rules,
@@ -32,6 +35,32 @@ type Seg = (f32, f32, f32, f32);
 fn shape(icon: Icon) -> &'static [Seg] {
     use Icon::*;
     match icon {
+        Edit => &[
+            (4., 14., 12.5, 5.5),
+            (12.5, 5.5, 15.5, 8.5),
+            (15.5, 8.5, 7., 17.),
+            (7., 17., 3.6, 17.4),
+            (3.6, 17.4, 4., 14.),
+            (12.7, 5.3, 14.5, 3.5),
+            (14.5, 3.5, 17.5, 6.5),
+            (17.5, 6.5, 15.7, 8.3),
+        ],
+        Trash => &[
+            (4., 6., 16., 6.),
+            (8., 6., 8., 3.8),
+            (8., 3.8, 12., 3.8),
+            (12., 3.8, 12., 6.),
+            (5.5, 7.7, 6.4, 16.5),
+            (6.4, 16.5, 13.6, 16.5),
+            (13.6, 16.5, 14.5, 7.7),
+            (8.7, 9., 8.9, 14.),
+            (11.3, 9., 11.1, 14.),
+        ],
+        More => &[
+            (4.2, 10., 4.6, 10.),
+            (9.8, 10., 10.2, 10.),
+            (15.4, 10., 15.8, 10.),
+        ],
         Overview => &[
             (2.0, 4.0, 18.0, 4.0),
             (18.0, 4.0, 18.0, 16.0),
@@ -269,9 +298,9 @@ pub fn glyph(icon: Icon, size: f32, color: Color) -> El {
     let cache = STORE.get_or_init(|| {
         use Icon::*;
         [
-            Overview, Sources, Rules, Activity, Settings, Screen, Split, Node, Down, Up, Plus,
-            Search, Play, Stop, Cable, Browser, Terminal, Editor, App, Check, Logs, Arrow, Sync,
-            Import,
+            Edit, Trash, More, Overview, Sources, Rules, Activity, Settings, Screen, Split, Node,
+            Down, Up, Plus, Search, Play, Stop, Cable, Browser, Terminal, Editor, App, Check, Logs,
+            Arrow, Sync, Import,
         ]
         .into_iter()
         .map(|i| (i, make(i)))

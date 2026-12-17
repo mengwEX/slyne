@@ -43,6 +43,7 @@ struct State {
     filter: AppFilter,
     search: rune::TextEdit,
     domain_tab: bool,
+    browser: ui::browser_rules::Model,
     log_tab: bool,
     log: Vec<&'static str>,
     engine_log: Vec<telemetry::EngineEvent>,
@@ -82,6 +83,7 @@ impl Default for State {
             filter: AppFilter::Selected,
             search: rune::TextEdit::new(""),
             domain_tab: false,
+            browser: Default::default(),
             log_tab: false,
             log: vec![],
             engine_log: vec![],
@@ -117,6 +119,7 @@ impl Default for State {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Job {
+    Browser(ui::browser_rules::Op),
     Refresh,
     Import,
     Sources,
@@ -426,7 +429,7 @@ impl State {
             let primary = cli.call(call);
             let status = if matches!(
                 job,
-                Job::Refresh | Job::Quit | Job::Sources | Job::SelectNode
+                Job::Refresh | Job::Quit | Job::Sources | Job::SelectNode | Job::Browser(_)
             ) {
                 None
             } else {
@@ -454,6 +457,9 @@ impl State {
         self.busy = false;
         let success = outcome.primary.as_ref().is_ok_and(|r| r.ok);
         self.message = match (&outcome.primary, job) {
+            (_, Job::Browser(op)) => self
+                .browser
+                .finish(op, outcome.primary.as_ref().map_err(|e| *e)),
             (Err(error), _) => error,
             (Ok(r), Job::Start) if r.mode == "unavailable" => {
                 "App routing is unavailable on this installation."

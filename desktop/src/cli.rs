@@ -40,6 +40,8 @@ pub struct NodeSelection {
 
 #[derive(Default, Debug, Deserialize)]
 pub struct Reply {
+    #[serde(flatten)]
+    pub browser_wire: crate::ui::browser_rules::Wire,
     pub ok: bool,
     #[serde(default)]
     pub running: bool,

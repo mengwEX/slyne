@@ -1,3 +1,5 @@
+#[path = "browser_rules.rs"]
+pub(crate) mod browser_rules;
 #[path = "workspace.rs"]
 mod workspace;
 use super::{AppFilter, Application, Call, Job, Screen, SettingsSection, State, brand};
@@ -524,12 +526,12 @@ fn rule_tabs(s: &State, t: Tone) -> El {
         ))
         .child(button(
             "rules-domains",
-            "Domain rules",
+            "Browser domains",
             Some(Icon::Rules),
             t,
             true,
             s.domain_tab,
-            |s, _| s.domain_tab = true,
+            |s, _| browser_rules::open(s),
         ))
 }
 fn rules(s: &State, t: Tone) -> El {
@@ -537,39 +539,9 @@ fn rules(s: &State, t: Tone) -> El {
         .child(copy(t, "Rules", H1, t.ink))
         .child(rule_tabs(s, t));
     if s.domain_tab {
-        let clause = |i: Icon, word: &str| {
-            row()
-                .h(43.)
-                .gap(7.)
-                .px(8.)
-                .center_y()
-                .fill(t.layer)
-                .radius(6.)
-                .child(glyph(i, 17., t.accent))
-                .child(copy(t, word, SMALL, t.ink))
-        };
-        return p
-            .child(
-                row()
-                    .w_full()
-                    .gap(6.)
-                    .center_y()
-                    .child(clause(Icon::App, "App"))
-                    .child(copy(t, "+", BODY, t.muted))
-                    .child(clause(Icon::Rules, "Domain"))
-                    .child(glyph(Icon::Arrow, 16., t.muted))
-                    .child(clause(Icon::Split, "Route")),
-            )
-            .child(
-                copy(
-                    t,
-                    "Combined application and domain rules are unavailable in this build.",
-                    BODY,
-                    t.muted,
-                )
-                .wrap(),
-            );
+        return p.child(browser_rules::view(s, t));
     }
+    p=p.child(copy(t,"Application choices are saved; this build does not capture traffic for those processes.",SMALL,t.muted).wrap());
     let selected = s.filter == AppFilter::Selected;
     let q = s.search.text.trim().to_lowercase();
     p = p

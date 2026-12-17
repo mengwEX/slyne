@@ -44,6 +44,59 @@ impl Locale {
         }
         match source {
             "Overview" => "概览",
+            "Profile actions" => "配置操作",
+            "Profile ID" => "配置标识",
+            "Use letters, digits, hyphens or underscores for the profile ID." => {
+                "配置标识只能包含英文字母、数字、连字符或下划线。"
+            }
+            "Browser domains" => "浏览器域名",
+            "Browser profiles" => "浏览器配置",
+            "Only a browser explicitly configured to use its profile follows these rules." => {
+                "这些规则只影响明确接入该配置的浏览器，不会接管其他浏览器。"
+            }
+            "Read profiles" => "读取配置",
+            "Choose profile" => "选择配置",
+            "New profile" => "新建配置",
+            "Profile name" => "配置名称",
+            "Save profile" => "保存配置",
+            "Changed elsewhere; your draft was kept." => "配置已在别处变更，你的草稿仍保留。",
+            "Unsaved draft" => "尚未保存",
+            "Discard draft and reload" => "放弃草稿并重新读取",
+            "Destination rules" => "目标域名规则",
+            "All other domains" => "其他所有域名",
+            "Add rule" => "添加规则",
+            "New rule" => "新规则",
+            "Edit rule" => "编辑规则",
+            "Hostname, not URL" => "域名（不是网址）",
+            "Exact" => "精确匹配",
+            "With subdomains" => "含子域名",
+            "Keep rule" => "保留到草稿",
+            "Remove rule" => "移除规则",
+            "Previous" => "上一页",
+            "Next" => "下一页",
+            "Hostname to preview" => "输入要试算的域名",
+            "Preview route" => "试算路径",
+            "Preview, not live" => "规则试算，非实时观测",
+            "Remove profile" => "移除配置",
+            "Remove this saved profile?" => "移除此已保存的配置？",
+            "Confirm removal" => "确认移除",
+            "Could not read browser policy. Your draft was kept." => {
+                "暂时无法读取浏览器配置，草稿已保留。"
+            }
+            "The saved profile changed elsewhere. Your draft was kept." => {
+                "已保存的配置在别处发生变化，草稿未丢失。"
+            }
+            "Check the profile name and domain rules." => "请检查配置名称及域名规则。",
+            "Unverified browser policy response." => "未能确认浏览器配置结果。",
+            "Browser rules saved. Not applied to running browsers." => {
+                "浏览器规则已保存，未自动应用到正在运行的浏览器。"
+            }
+            "Browser profile removed." => "浏览器配置已移除。",
+            "Duplicate or invalid domain rule." => "域名规则重复或无效。",
+            "Draft changed. Save the profile when ready." => "已更改草稿，请保存配置。",
+            "Application choices are saved; this build does not capture traffic for those processes." => {
+                "已保存所选应用，但当前版本不会接管这些进程的流量。"
+            }
             "Traffic & logs" => "连接与日志",
             "Collecting the first samples…" => "正在收集首批样本…",
             "−60 s" => "−60 秒",
