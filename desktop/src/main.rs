@@ -482,7 +482,31 @@ fn main() {
     .on_quit_request(|s, _| s.request_quit());
 
     if headless {
-        app.run();
+        // Integration replay opts in with an explicit fixture file and an adjacent test
+        // companion. The default renderer remains disconnected; release builds omit preview.
+        if args.iter().any(|a| a == "--ui-test-companion") {
+            let Some(config) = config.filter(|p| p.is_absolute() && p.is_file()) else {
+                eprintln!("UI replay requires an explicit, existing absolute --config fixture");
+                std::process::exit(2);
+            };
+            let receiver = app.handle();
+            let handle = receiver.clone();
+            app.on_ready(move |_| {
+                let config = config.clone();
+                let handle = handle.clone();
+                receiver.update(move |state, _| match Cli::adjacent(Some(config)) {
+                    Ok(cli) => {
+                        state.cli = Some(cli);
+                        state.app = Some(handle);
+                        state.refresh();
+                    }
+                    Err(err) => state.message = err,
+                });
+            })
+            .run();
+        } else {
+            app.run();
+        }
         return;
     }
     let handle = app.handle();
