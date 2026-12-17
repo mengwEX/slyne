@@ -5,6 +5,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <windows.h>
+#include <winioctl.h>
 #include <fwpmu.h>
 #include <stdint.h>
 #include <stdlib.h>
