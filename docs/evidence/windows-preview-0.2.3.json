@@ -1,0 +1,79 @@
+{
+  "build": {
+    "candidate_commit": "7d22e7b6ecc4f3bff4721ad850a8bab485770b84",
+    "tree": "910101bb1ce005cda8ef2e875734bd5cefb557bf",
+    "source_verified_blobs": 84,
+    "preview_version": "0.2.3",
+    "architecture": "x86_64-pc-windows-msvc",
+    "kit": "MSVC 14.44.35207 / SDK 10.0.26100.0",
+    "rustc": "1.100.1",
+    "wix": "5.0.2",
+    "install_attempted": false,
+    "bytes": 15085568,
+    "sha256": "82aa973d87b499242eeb74126e87410bd3dc2204e9afbb076d8b3ed8d5474325",
+    "cli_sha256": "40fdbfb70114ee9e7a18a4ccdb440795badca0abbcd4266bda3bb835305ec1d5",
+    "desktop_sha256": "03202e7920862760902063d8c7717e0716ef0c59a92524133ecb067468f89d70"
+  },
+  "native_validation": {
+    "previous": {
+      "version": "0.2.2",
+      "msi_sha256": "af20a49282643e5f58048a620ed5c9812da5befba57d434b6ebec2c37d9d88ad",
+      "bytes": 15011840,
+      "product_code": "34ebacde-ffde-4d76-b6c8-391a3e7e10a8",
+      "package_code": "75cd8b0d-ddb3-4c93-ac5e-d98ed6957c0c",
+      "sequence": {
+        "FindRelatedProducts": 25,
+        "InstallInitialize": 1500,
+        "RemoveExistingProducts": 1501,
+        "InstallFiles": 4000,
+        "InstallFinalize": 6600
+      },
+      "template": "x64;0",
+      "upgrade_code": "c68b50af-07d5-4cc9-938f-372def61e483",
+      "payload": {
+        "relay-rs.exe": "3ee325d0e73418a3a9b2760b62ada80603beb7c065160ca7245f290edb1975fd",
+        "relay-rs-desktop.exe": "04533af987154e643f275ce6c9649bdf41ca53821b0d8369ef6cf867115e8d77"
+      },
+      "desktop_executable_icon_count": 1
+    },
+    "candidate": {
+      "version": "0.2.3",
+      "msi_sha256": "82aa973d87b499242eeb74126e87410bd3dc2204e9afbb076d8b3ed8d5474325",
+      "bytes": 15085568,
+      "product_code": "6866b190-f5ea-44ed-9123-a3515d2035bf",
+      "package_code": "aedfc9f0-4d00-41c8-a04a-ded8f5d0ab0d",
+      "sequence": {
+        "FindRelatedProducts": 25,
+        "InstallInitialize": 1500,
+        "RemoveExistingProducts": 1501,
+        "InstallFiles": 4000,
+        "InstallFinalize": 6600
+      },
+      "template": "x64;0",
+      "upgrade_code": "c68b50af-07d5-4cc9-938f-372def61e483",
+      "payload": {
+        "relay-rs.exe": "40fdbfb70114ee9e7a18a4ccdb440795badca0abbcd4266bda3bb835305ec1d5",
+        "relay-rs-desktop.exe": "03202e7920862760902063d8c7717e0716ef0c59a92524133ecb067468f89d70"
+      },
+      "desktop_executable_icon_count": 1
+    },
+    "publisher_sha256": "f5195634126d8d30bd6811699814a7b07b6eeaecb1143aea2166a0ec7352870e",
+    "checks": {
+      "candidate_rollback_schedule_metadata": true,
+      "per_user_same_upgrade_family": true,
+      "old_real_companion_staged_exact_candidate": true,
+      "new_real_companion_equal_version_rejected": true,
+      "packaged_candidate_companion_has_live_node_commands": true,
+      "wrong_channel_key_and_package_tamper_rejected": true,
+      "previous_staged_bytes_preserved": true
+    },
+    "actual_install_or_rollback_executed": false,
+    "production_signing_or_feed": false
+  },
+  "separate_publisher_source": "540587d941be5abe127502511f205e568fc36203",
+  "native_validation_script_sha256": "df7f7529c0daa3a2d9e97603131b8058828a8895ecf4ab6ac88e52f1ec40455b",
+  "fixture_signer_source_sha256": "d9b3bdd2f53dac5a6aecc6e682e515c4b2cd1d86ac702f9ac8d401015c0dd1dd",
+  "os_signature_requested": false,
+  "activated": false,
+  "binary_published": false
+}
