@@ -22,6 +22,8 @@ pub enum Action {
     UpdateStage,
     Stop,
     Apps,
+    /// Read-only check of one saved, already running Windows executable. JSON on stdin.
+    AppInspect,
     /// Change app selection. Reads {"path":"...","enabled":true} from stdin.
     Select,
     /// Import a subscription. Reads {"source":"..."} from stdin.
@@ -186,27 +188,12 @@ fn run(action: Action, path: &Path) -> Result<Value> {
         Action::Start => anyhow::bail!("按应用分流后端未就绪，没有改动系统网络"),
         Action::Apps => {
             let settings = read_settings(path)?;
-            let selected = selection_list(&settings);
-            let mut apps = BTreeMap::new();
-            for p in running_apps()? {
-                apps.insert(path_key(&p), (p, true, false));
-            }
-            for p in selected {
-                apps.entry(path_key(&p))
-                    .and_modify(|a| a.2 = true)
-                    .or_insert((p, false, true));
-            }
-            let apps: Vec<Value> = apps
-                .into_values()
-                .map(|(path, running, selected)| {
-                    let name = Path::new(&path)
-                        .file_name()
-                        .and_then(|v| v.to_str())
-                        .unwrap_or(&path);
-                    json!({"path":path,"name":name,"running":running,"selected":selected})
-                })
-                .collect();
+            let apps = app_rows(running_apps()?, selection_list(&settings));
             Ok(json!({"schema":1,"ok":true,"apps":apps}))
+        }
+        Action::AppInspect => {
+            let input = read_input()?;
+            crate::app_identity::inspect(input, &selection_list(&read_settings(path)?))
         }
         Action::Select => {
             let input: Selection = read_input()?;
@@ -231,12 +218,28 @@ fn run(action: Action, path: &Path) -> Result<Value> {
     }
 }
 
-fn path_key(p: &str) -> String {
-    if cfg!(windows) {
-        p.to_lowercase()
-    } else {
-        p.to_string()
+fn app_rows(observed: Vec<(String, u32)>, selected: Vec<String>) -> Vec<Value> {
+    // The path spelling is identity here. Never collapse different case-sensitive
+    // directories into one selected executable. PIDs are discovery hints, not routes.
+    let mut apps: BTreeMap<String, (Vec<u32>, bool)> = BTreeMap::new();
+    for (p, pid) in observed {
+        apps.entry(p).or_default().0.push(pid);
     }
+    for p in selected {
+        apps.entry(p).or_default().1 = true;
+    }
+    apps
+        .into_iter()
+        .map(|(path, (mut pids, selected))| {
+            pids.sort_unstable();
+            pids.dedup();
+            let name = Path::new(&path)
+                .file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or(&path);
+            json!({"path":path,"name":name,"running":!pids.is_empty(),"selected":selected,"pids":pids})
+        })
+        .collect()
 }
 
 fn selection_list(settings: &toml::Table) -> Vec<String> {
@@ -259,15 +262,14 @@ fn select(path: &Path, input: Selection) -> Result<()> {
     );
     let _lock = lock_settings(path)?;
     let mut settings = read_settings(path)?;
-    let key = path_key(&input.path);
     let mut selected = selection_list(&settings);
-    selected.retain(|p| path_key(p) != key);
+    selected.retain(|p| p != &input.path);
     if input.enabled {
         ensure!(original.is_file(), "应用可执行文件不存在或不可访问");
         ensure!(selected.len() < 256, "已达到应用选择上限");
         selected.push(input.path);
     }
-    selected.sort_by_key(|p| path_key(p));
+    selected.sort();
     settings.insert(
         "selected_app_paths".into(),
         toml::Value::Array(selected.into_iter().map(toml::Value::String).collect()),
@@ -335,7 +337,7 @@ fn import(path: &Path, source: &str) -> Result<Value> {
 }
 
 #[cfg(windows)]
-fn running_apps() -> Result<Vec<String>> {
+fn running_apps() -> Result<Vec<(String, u32)>> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
         System::{
@@ -387,7 +389,10 @@ fn running_apps() -> Result<Vec<String>> {
                             .as_ref()
                             .is_some_and(|p| name.to_lowercase().starts_with(p))
                         {
-                            results.push(name);
+                            // Re-check while the handle pins this process object.
+                            if session(pid) == Some(user_session) {
+                                results.push((name, pid));
+                            }
                         }
                     }
                 }
@@ -399,6 +404,31 @@ fn running_apps() -> Result<Vec<String>> {
 }
 
 #[cfg(not(windows))]
-fn running_apps() -> Result<Vec<String>> {
+fn running_apps() -> Result<Vec<(String, u32)>> {
     Ok(Vec::new())
+}
+
+
+#[cfg(test)]
+mod inventory_scope_tests {
+    use super::*;
+    #[test]
+    fn app_inspection_inventory_keeps_exact_spelling_and_only_snapshot_pids() {
+        let a = r"C:\two\editor.exe";
+        let alias = r"C:\Two\editor.exe";
+        let absent = r"C:\other\editor.exe";
+        let rows = app_rows(
+            vec![(a.into(), 11), (alias.into(), 7), (a.into(), 9), (a.into(), 11)],
+            vec![a.into(), absent.into()],
+        );
+        assert_eq!(rows.len(), 3);
+        let one = |p: &str| rows.iter().find(|r| r["path"] == p).unwrap();
+        assert_eq!(one(a)["selected"], true);
+        assert_eq!(one(a)["pids"], json!([9, 11]));
+        assert_eq!(one(alias)["selected"], false);
+        assert_eq!(one(alias)["pids"], json!([7]));
+        assert_eq!(one(absent)["selected"], true);
+        assert_eq!(one(absent)["running"], false);
+        assert_eq!(one(absent)["pids"], json!([]));
+    }
 }

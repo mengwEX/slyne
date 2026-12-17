@@ -1,4 +1,5 @@
 mod allowance;
+mod app_identity;
 mod browser;
 mod config;
 mod desktop;

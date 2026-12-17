@@ -276,3 +276,87 @@ fn explicit_provider_refresh_rejects_insecure_inputs_and_missing_source_without_
     assert!(!view.to_string().contains("secret-sentinel"));
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(),0);
 }
+
+
+#[cfg(windows)]
+#[test]
+fn running_app_inspection_is_read_only_and_instance_scoped() {
+    use std::process::Child;
+    use std::{thread, time::{Duration, Instant}};
+
+    // Copies of the CLI with the same basename wait for JSON on stdin. Neither is
+    // a proxy, nor does either enumerate other apps or open a socket.
+    struct Waiting(Child);
+    impl Waiting {
+        fn new(exe: &Path, config: &Path) -> Self {
+            Self(Command::new(exe).arg("--config").arg(config)
+                .args(["desktop", "app-inspect"])
+                .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
+                .spawn().unwrap())
+        }
+        fn finish(&mut self) {
+            self.0.stdin.take();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match self.0.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                    _ => { let _ = self.0.kill(); let _ = self.0.wait(); break; }
+                }
+            }
+        }
+    }
+    impl Drop for Waiting { fn drop(&mut self) { self.finish(); } }
+    let root = tempdir().unwrap();
+    let cfg = root.path().join("lab.toml");
+    let base = Path::new(env!("CARGO_BIN_EXE_relay-rs"));
+    let a = root.path().join("selected").join("fixture.exe");
+    let b = root.path().join("sibling").join("fixture.exe");
+    for p in [&a, &b] {
+        fs::create_dir(p.parent().unwrap()).unwrap();
+        fs::copy(base, p).unwrap();
+    }
+    // Start BOTH fixtures before selecting one, just as a user would.
+    let mut first = Waiting::new(&a, &cfg);
+    let other = Waiting::new(&b, &cfg);
+    let pid = first.0.id();
+    let other_pid = other.0.id();
+    let (ok, response) = desktop(&cfg, "select", Some(json!({"path":a, "enabled":true})));
+    assert!(ok, "{response}");
+    assert_eq!(response["applied_live"], false);
+    let before = fs::read(&cfg).unwrap();
+    let read = |p: &Path, pid: u32, expected: Option<&str>| {
+        let (ok, val) = desktop(&cfg, "app-inspect",
+            Some(json!({"path":p, "pid":pid, "instance_token":expected})));
+        assert!(ok, "{val}");
+        assert_eq!(val["applied_live"], false);
+        assert_eq!(val["flow_observed"], false);
+        assert_eq!(val["backend"], "unavailable");
+        // No proof here includes the raw image path or the sibling's identity.
+        assert!(!val.as_object().unwrap().contains_key("path"));
+        val
+    };
+    let seen = read(&a, pid, None);
+    assert_eq!(seen["observation"], "observed_exact_image");
+    let token = seen["instance_token"].as_str().unwrap();
+    assert_eq!(token.len(), 16);
+    assert_eq!(read(&a, pid, Some(token)), seen);
+    let stale = if token == "0000000000000000" { "0000000000000001" } else { "0000000000000000" };
+    let stale_reply = read(&a, pid, Some(stale));
+    assert_eq!(stale_reply["observation"], "stale_instance");
+    assert!(stale_reply["instance_token"].is_null());
+    let mismatch = read(&a, other_pid, None);
+    assert_eq!(mismatch["observation"], "path_mismatch");
+    assert!(mismatch["instance_token"].is_null());
+    assert_eq!(read(&b, other_pid, None)["observation"], "not_selected_exactly");
+    let case_only = a.with_file_name("FIXTURE.EXE");
+    assert_eq!(read(&case_only, pid, None)["observation"], "not_selected_exactly");
+    let (ok, bad) = desktop(&cfg, "app-inspect",
+        Some(json!({"path":a, "pid":pid, "instance_token":42})));
+    assert!(!ok && bad["ok"] == false);
+    first.finish(); // Keep our own Child's process handle open until after reinspection.
+    let after = read(&a, pid, Some(token));
+    assert!(matches!(after["observation"].as_str(), Some("process_exited" | "process_unavailable")));
+    assert!(after["instance_token"].is_null());
+    assert_eq!(fs::read(&cfg).unwrap(), before);
+}

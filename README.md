@@ -26,6 +26,7 @@
 - `relay-rs init`：生成配置，不覆盖现有文件。所有命令可用 `--config` 指定配置文件。
 - `relay-rs check --json`：验证订阅和内核配置，返回节点数量与运行模式，不启动代理、不输出链接或节点凭据。
 - `relay-rs status --json`：快速读取本地端口是否可连接，不下载订阅。端口可连接不代表确认了监听进程的身份。
+- 本开发分支提供 `relay-rs desktop app-inspect`：按已保存的完整路径和指定 PID，只读核对 Windows 上已经运行的进程；不会启用代理。返回的实例标记可用于复核同一进程。见[输入、状态与验收边界](docs/windows-app-inspection.md)。
 - `relay-rs run`：在前台启动。需要代理的命令使用 `relay-rs exec -- <程序> [参数]`，环境只传给该程序和子进程。
 
 JSON 输出带 `schema` 和 `ok`；操作失败退出码非零。无需点界面、无需 MCP 服务。Agent 不应把订阅凭据放进工具结果或会话。
