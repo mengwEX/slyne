@@ -54,6 +54,7 @@ pub struct Reply {
     pub subscription_configured: bool,
     pub sources: Option<Vec<Source>>,
     pub source_capabilities: Option<crate::ui::provider_flow::Caps>,
+    pub engine_setup: Option<crate::ui::engine_panel::Wire>,
     pub refreshed_source_id: Option<String>,
     pub address_stored: Option<bool>,
     pub selection: Option<NodeSelection>,

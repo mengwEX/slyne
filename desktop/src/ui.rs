@@ -4,6 +4,8 @@ pub(crate) mod browser_rules;
 pub(crate) mod provider_flow;
 #[path = "workspace.rs"]
 mod workspace;
+#[path = "engine_panel.rs"]
+pub(crate) mod engine_panel;
 use super::{AppFilter, Application, Call, Job, Screen, SettingsSection, State, brand};
 use crate::icons::{Icon, glyph};
 use crate::locale::Locale;
@@ -885,6 +887,7 @@ fn activity(s: &State, t: Tone) -> El {
 
 fn settings(s: &State, t: Tone) -> El {
     let content = match s.section {
+        SettingsSection::Engine => engine_panel::view(s, t),
         SettingsSection::Updates => super::updates_panel::view(s, t),
         _ => col()
             .gap(9.)
@@ -905,13 +908,25 @@ fn settings(s: &State, t: Tone) -> El {
             row()
                 .gap(7.)
                 .child(button(
+                    "settings-engine",
+                    "Local engine",
+                    Some(Icon::Terminal),
+                    t,
+                    true,
+                    s.section == SettingsSection::Engine,
+                    |s, _| engine_panel::open(s),
+                ))
+                .child(button(
                     "settings-diagnostics",
                     "Diagnostics",
                     Some(Icon::Activity),
                     t,
                     true,
-                    s.section != SettingsSection::Updates,
-                    |s, _| s.section = SettingsSection::Diagnostics,
+                    s.section == SettingsSection::Diagnostics,
+                    |s, _| {
+                        s.engine_draft = None;
+                        s.section = SettingsSection::Diagnostics;
+                    },
                 ))
                 .child(button(
                     "settings-updates",
@@ -920,7 +935,10 @@ fn settings(s: &State, t: Tone) -> El {
                     t,
                     true,
                     s.section == SettingsSection::Updates,
-                    |s, _| s.section = SettingsSection::Updates,
+                    |s, _| {
+                        s.engine_draft = None;
+                        s.section = SettingsSection::Updates;
+                    },
                 )),
         )
         .child(line(t))

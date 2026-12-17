@@ -736,6 +736,9 @@ pub(super) fn overview(s: &State, t: Tone, width: f32) -> El {
         )
     };
     let mut out = page().child(header(t, "Overview", primary));
+    if let Some(row) = super::engine_panel::shortcut(s, t) {
+        out = out.child(row);
+    }
     if let Some(notice) = source_notice(s, t) {
         out = out.child(
             row()

@@ -15,6 +15,10 @@ const MAX_INPUT: u64 = 16 * 1024;
 #[derive(Subcommand)]
 pub enum Action {
     Status,
+    /// Inspect only the configured local engine setting; does not run it or search PATH.
+    EngineStatus,
+    /// Save a selected local engine file. JSON stdin: {"path":"...","if_revision":"..."}.
+    EngineSet,
     Start,
     /// Check explicitly configured signed preview update metadata; never install.
     UpdateCheck,
@@ -174,6 +178,7 @@ fn status(path: &Path) -> Result<Value> {
     let settings = read_settings(path)?;
     Ok(
         json!({"schema":1,"ok":true,"running":false,"mode":"unavailable",
+        "engine_setup": crate::engine_setup::inspect(&settings),
         "subscription_configured": crate::sources::configured(path)? || settings.contains_key("subscription_file")
             || settings.get("manual").and_then(toml::Value::as_array).is_some_and(|a| !a.is_empty())}),
     )
@@ -187,6 +192,9 @@ fn run(action: Action, path: &Path) -> Result<Value> {
             crate::update::execute(path, Some(&input.path))
         }
         Action::Status | Action::Stop => status(path),
+        Action::EngineStatus => Ok(json!({"schema":1,"ok":true,
+            "engine_setup":crate::engine_setup::inspect(&read_settings(path)?)})),
+        Action::EngineSet => crate::engine_setup::save(path, read_input()?),
         Action::Start => anyhow::bail!("按应用分流后端未就绪，没有改动系统网络"),
         Action::Apps => {
             let settings = read_settings(path)?;

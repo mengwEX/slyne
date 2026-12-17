@@ -3,6 +3,7 @@ mod browser;
 mod config;
 mod desktop;
 mod diagnostics;
+mod engine_setup;
 mod live_nodes;
 mod profile_ops;
 mod sources;
@@ -234,7 +235,7 @@ fn execute(args: Args) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .context("无法运行 Mihomo；请在 relay.toml 配置可信的 core 路径")?;
+        .context("无法运行本地引擎。请在 Slyne 的设置中选择已安装且可信的引擎，或检查 relay.toml 的 core 路径。")?;
     ensure!(
         status.success(),
         "Mihomo 拒绝生成的配置。检查内核版本、节点协议和可选地域规则数据；为保护节点凭据，未打印内核日志。"

@@ -29,6 +29,7 @@ enum Screen {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsSection {
+    Engine,
     Updates,
     Diagnostics,
 }
@@ -72,6 +73,8 @@ struct State {
     source_form: bool,
     provider: ui::provider_flow::Model,
     updater: updates_panel::Model,
+    engine_draft: Option<ui::engine_panel::Draft>,
+    engine_saving_revision: Option<String>,
     plan_details_for: Option<String>,
     source_label: rune::TextEdit,
     busy: bool,
@@ -117,6 +120,8 @@ impl Default for State {
             source_form: false,
             provider: Default::default(),
             updater: Default::default(),
+            engine_draft: None,
+            engine_saving_revision: None,
             plan_details_for: None,
             source_label: rune::TextEdit::new(""),
             busy: false,
@@ -130,6 +135,7 @@ impl Default for State {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Job {
+    EngineSave,
     Update(updates_panel::Op),
     Browser(ui::browser_rules::Op),
     Remote(ui::provider_flow::Operation),
@@ -171,6 +177,7 @@ impl State {
             self.history.clear();
             self.telemetry_state = None;
             ui::provider_flow::clear_input(self);
+            self.engine_draft = None;
             self.message = "";
             self.poll_telemetry();
             if to == Screen::Nodes {
@@ -546,6 +553,7 @@ impl State {
             .ok()
             .is_some_and(|r| ui::provider_flow::confirmed(&self.provider, r));
         self.message = match (&outcome.primary, job) {
+            (_, Job::EngineSave) => ui::engine_panel::finished(self, outcome.primary.as_ref().map_err(|e| *e)),
             (_, Job::Update(op)) => self
                 .updater
                 .finish(op, outcome.primary.as_ref().map_err(|e| *e)),
