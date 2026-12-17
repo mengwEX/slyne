@@ -19,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
       - run: cargo +stable test --locked
+        if: runner.os != 'Windows'
       - name: Get package version
         id: version
         shell: bash
@@ -34,6 +35,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           dotnet tool install --tool-path .wix wix --version 5.0.2
           if ($LASTEXITCODE) { throw 'WiX installation failed' }
+          cargo +stable test --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Windows tests failed' }
           cargo +stable build --locked --release --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { throw 'Windows build failed' }
           New-Item -ItemType Directory -Force dist | Out-Null
@@ -48,13 +51,14 @@ jobs:
             if ((& $installed --version) -ne "relay-rs $env:VERSION") { throw 'Installed version mismatch' }
             & $installed --config init-smoke.toml init
             if ($LASTEXITCODE -or !(Test-Path init-smoke.toml)) { throw 'Config initialization failed' }
-            & $installed --config init-smoke.toml init
-            if (!$LASTEXITCODE) { throw 'Init unexpectedly overwrote an existing file' }
+            $second = Start-Process $installed -ArgumentList "--config init-smoke.toml init" -NoNewWindow -PassThru -Wait
+            if ($second.ExitCode -eq 0) { throw 'Init unexpectedly overwrote an existing file' }
           } finally {
             $remove = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -PassThru -Wait
             if ($remove.ExitCode -ne 0 -or (Test-Path $installed)) { throw 'MSI uninstall failed' }
           }
           Compress-Archive -Path $exe, relay.example.toml -DestinationPath "dist/relay-rs-$env:VERSION-windows-x64-portable.zip"
+          exit 0
       - name: macOS universal PKG and portable binary
         if: runner.os == 'macOS'
         shell: bash
