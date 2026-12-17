@@ -2,7 +2,8 @@
 //! The updater never spawns an installer, downloads an installer, or edits settings.
 
 use anyhow::{Context, Result, bail, ensure};
-use ring::{digest, signature};
+use relay_rs::preview_manifest::{Candidate, MAX_META, Version, decode_hex, validate};
+use ring::digest;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -12,80 +13,11 @@ use std::{
     time::Duration,
 };
 
-const MAX_META: u64 = 64 * 1024;
-const MAX_INSTALLER: u64 = 128 * 1024 * 1024;
-const CHANNEL: &str = "preview";
-const UPGRADE_CODE: &str = "c68b50af-07d5-4cc9-938f-372def61e483";
-const TARGET: &str = "windows-x64-msi";
-
-#[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-struct Version(u8, u8, u16);
-impl Version {
-    fn parse(s: &str) -> Option<Self> {
-        fn piece<T: std::str::FromStr>(part: &str) -> Option<T> {
-            if part.is_empty() || (part.len() > 1 && part.starts_with('0'))
-                || !part.bytes().all(|b| b.is_ascii_digit())
-            {
-                return None;
-            }
-            part.parse().ok()
-        }
-        let mut p = s.split('.');
-        let result = Self(piece(p.next()?)?, piece(p.next()?)?, piece(p.next()?)?);
-        p.next().is_none().then_some(result)
-    }
-}
-impl std::fmt::Display for Version {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}.{}.{}", self.0, self.1, self.2)
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Trust {
     manifest: String,
     publisher_public_key: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Envelope {
-    // The signature is over exactly the UTF-8 bytes of 'document'.
-    document: String,
-    signature: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Document {
-    schema: u32,
-    channel: String,
-    upgrade_code: String,
-    target: String,
-    version: String,
-    installer_name: String,
-    installer_sha256: String,
-    installer_size: u64,
-}
-
-#[derive(Debug)]
-struct Candidate {
-    version: Version,
-    file_name: String,
-    hash: [u8; 32],
-    size: u64,
-}
-
-fn decode_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
-    if s.len() != 2 * N || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut out = [0; N];
-    for (i, result) in out.iter_mut().enumerate() {
-        *result = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(out)
 }
 
 fn read_metadata(reader: impl Read) -> Result<Vec<u8>> {
@@ -143,32 +75,6 @@ fn manifest(source: &str) -> Result<Vec<u8>> {
         ensure!(local_path(path), "invalid_update_feed");
         read_metadata(File::open(path).map_err(|_| anyhow::anyhow!("update_feed_unavailable"))?)
     }
-}
-
-fn validate(bytes: &[u8], public_key: &[u8; 32]) -> Result<Candidate> {
-    ensure!(bytes.len() as u64 <= MAX_META, "update_metadata_too_large");
-    let frame: Envelope = serde_json::from_slice(bytes)
-        .map_err(|_| anyhow::anyhow!("invalid_update_manifest"))?;
-    let sig = decode_hex::<64>(&frame.signature).context("invalid_update_signature")?;
-    // Parse fields only after cryptographic authentication.
-    signature::UnparsedPublicKey::new(&signature::ED25519, public_key)
-        .verify(frame.document.as_bytes(), &sig)
-        .map_err(|_| anyhow::anyhow!("invalid_update_signature"))?;
-    let data: Document = serde_json::from_str(&frame.document)
-        .map_err(|_| anyhow::anyhow!("invalid_update_manifest"))?;
-    ensure!(data.schema == 1 && data.channel == CHANNEL
-        && data.upgrade_code.eq_ignore_ascii_case(UPGRADE_CODE)
-        && data.target == TARGET, "wrong_update_package");
-    let version = Version::parse(&data.version).context("invalid_update_version")?;
-    ensure!(data.installer_name == format!("relay-rs-{version}-windows-x64-desktop-preview.msi"),
-        "invalid_installer_filename");
-    ensure!((1..=MAX_INSTALLER).contains(&data.installer_size), "invalid_installer_size");
-    Ok(Candidate {
-        version,
-        file_name: data.installer_name,
-        hash: decode_hex::<32>(&data.installer_sha256).context("invalid_installer_hash")?,
-        size: data.installer_size,
-    })
 }
 
 fn verified_copy(mut src: File, mut dst: impl Write, expected: &Candidate) -> Result<()> {
@@ -259,6 +165,7 @@ pub fn execute(config: &Path, selected: Option<&Path>) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use relay_rs::preview_manifest::{CHANNEL, TARGET, UPGRADE_CODE};
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
     fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
