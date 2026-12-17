@@ -40,7 +40,7 @@ enum Cmd {
         #[arg(long)]
         tun: bool,
     },
-    /// Run a child process with HTTP(S)_PROXY; leave the rest of the computer alone.
+    /// Run a child process with proxy environment variables; leave the rest of the computer alone.
     Exec {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
@@ -74,11 +74,15 @@ fn execute(args: Args) -> Result<()> {
             .context("本地代理没启动，请先运行 relay-rs run")?;
         let proxy = format!("http://{socket}");
         let mut child = Command::new(&command[0]);
-        child
-            .args(&command[1..])
-            .env_remove("ALL_PROXY")
-            .env_remove("all_proxy");
-        for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+        child.args(&command[1..]);
+        for key in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
             child.env(key, &proxy);
         }
         for key in ["NO_PROXY", "no_proxy"] {

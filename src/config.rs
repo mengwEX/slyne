@@ -121,7 +121,7 @@ pub fn load_nodes(s: &Settings) -> Result<(Vec<Value>, usize)> {
         );
         let mut builder = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(20))
-            .user_agent("Relay-RS/0.1 (Clash YAML)")
+            .user_agent("Relay-RS/0.1")
             .https_only(true)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none());
@@ -138,7 +138,7 @@ pub fn load_nodes(s: &Settings) -> Result<(Vec<Value>, usize)> {
             .context("无法下载订阅")?;
         ensure!(
             response.status().is_success(),
-            "订阅返回 HTTP {}；请使用直出的 Clash YAML 链接",
+            "订阅返回 HTTP {}；请使用直接返回节点配置的订阅链接",
             response.status()
         );
         Some(read_bounded(response)?)
@@ -150,7 +150,7 @@ pub fn load_nodes(s: &Settings) -> Result<(Vec<Value>, usize)> {
     }
     ensure!(
         !all.is_empty(),
-        "没有节点。配置 manual，或提供本地 Clash YAML / RELAY_SUBSCRIPTION_URL"
+        "没有节点。配置 manual，或提供本地订阅文件 / RELAY_SUBSCRIPTION_URL"
     );
     sanitize_nodes(all)
 }
@@ -166,7 +166,7 @@ fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
 }
 pub fn parse_subscription(input: &[u8]) -> Result<Vec<Value>> {
     let v: Value = serde_yaml_ng::from_slice(input)
-        .map_err(|_| anyhow::anyhow!("响应不是可解析的 Clash YAML（也可能是登录或错误页面）"))?;
+        .map_err(|_| anyhow::anyhow!("响应不是可解析的节点配置（也可能是登录或错误页面）"))?;
     match v.get("proxies").and_then(Value::as_sequence) {
         Some(nodes) => {
             ensure!(nodes.len() <= 512, "订阅节点数量超过 512");
@@ -266,7 +266,7 @@ pub fn sanitize_nodes(input: Vec<Value>) -> Result<(Vec<Value>, usize)> {
         set(&mut node, "port", port);
         safe.push(Value::Mapping(node));
     }
-    ensure!(!safe.is_empty(), "没有识别到受支持的 Clash 节点");
+    ensure!(!safe.is_empty(), "没有识别到受支持的代理节点");
     let count = safe.len();
     Ok((safe, total - count))
 }

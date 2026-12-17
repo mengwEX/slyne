@@ -5,7 +5,7 @@ core = 'mihomo'
 port = 17891
 select_node = 1
 
-# Set RELAY_SUBSCRIPTION_URL in your own shell, or use a saved Clash YAML.
+# Set RELAY_SUBSCRIPTION_URL in your own shell, or use a previously downloaded subscription file.
 # subscription_file = 'C:\Users\you\Downloads\subscription.yaml'
 # Optional if direct download cannot reach the provider:
 # bootstrap_proxy = 'http://127.0.0.1:7890'

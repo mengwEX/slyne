@@ -1,6 +1,6 @@
 # Relay RS
 
-面向 Windows 开发桌面的分流代理。Rust CLI 负责导入订阅、生成规则、管理和启动内核；网络数据面复用 Mihomo，以兼容标准 Clash YAML 订阅。当前不是从零重写所有代理协议，也没有常驻托盘或 GUI。
+面向 Windows、macOS 和 Linux 的本地分流代理。Rust CLI 负责导入订阅、生成规则、管理和启动内核；网络数据面复用 Mihomo，支持导入订阅或手动添加节点。当前不是从零重写所有代理协议，也没有常驻托盘或 GUI。
 
 ## 安装包
 
@@ -9,7 +9,7 @@
 ## 推荐：不改电脑的全局网络
 
 1. 下载 [Mihomo 官方发行版](https://github.com/MetaCubeX/mihomo/releases)，将 `mihomo.exe` 放到自己的工具目录。安装上面的 Relay RS 包，或自行用 `cargo build --locked --release` 构建。
-2. 在自己的配置目录运行 `relay-rs init` 生成 `relay.toml`，设置 `core`。在自己的 PowerShell 用环境变量 `RELAY_SUBSCRIPTION_URL` 设置自己的 **Clash YAML** 链接，或配置 `subscription_file` 指向本地 YAML。也可用 `[[manual]]` 配置代理地址。订阅链接是凭据，请勿发到聊天、提交到 Git 或放进 PowerShell 命令历史；可从本地密钥管理或交互读取后设置进程环境。
+2. 在自己的配置目录运行 `relay-rs init` 生成 `relay.toml`，设置 `core`。在自己的 PowerShell 用环境变量 `RELAY_SUBSCRIPTION_URL` 设置自己的订阅链接，或配置 `subscription_file` 指向本地 YAML。也可用 `[[manual]]` 配置代理地址。订阅链接是凭据，请勿发到聊天、提交到 Git 或放进 PowerShell 命令历史；可从本地密钥管理或交互读取后设置进程环境。
 3. 运行 `relay-rs.exe check` 检查配置，`relay-rs.exe run` 启动。默认只监听 `127.0.0.1:17891`，不写系统代理、不启用 TUN、不设开机启动。若端口占用，在配置中换端口。
 4. 在支持单应用代理设置的应用中填 `http://127.0.0.1:17891`，或单独启动代理浏览器配置。比如另开一个 Edge 配置：`msedge.exe --user-data-dir="%LOCALAPPDATA%\RelayEdge" --proxy-server=http://127.0.0.1:17891`（此例为 cmd 语法）。终端/Codex CLI 则用 `relay-rs.exe exec -- pwsh` 或 `relay-rs.exe exec -- codex`。环境变量只传给这次启动的进程和其子进程；应用不遵守代理环境变量时，这个方式不起作用。
 
@@ -21,6 +21,6 @@
 
 ## 订阅与凭据
 
-支持带顶层 `proxies:` 的 Clash YAML。导入节点配置，不执行订阅里的规则、脚本、控制接口或自动更新；当前不支持仅有 `proxy-providers`、Base64 编码或订阅重定向的响应。会拒绝或跳过不支持的节点，并维持 TLS 证书校验。真实订阅没经过测试时，不应假设某个节点可用。手动 `select_node` 按有效节点顺序从 1 开始选；目前没有后台测速。订阅下载默认不借用系统代理，必要时可显式指定 `bootstrap_proxy`。生成的凭据配置仅在运行时写入用户临时目录，组织权限取决于本机用户；正常退出删除，强制杀进程后可能残留。
+当前的订阅读取器接受带顶层 `proxies:` 节点列表的配置。导入节点配置，不执行订阅里的规则、脚本、控制接口或自动更新；当前不支持仅有 `proxy-providers`、Base64 编码或订阅重定向的响应。会拒绝或跳过不支持的节点，并维持 TLS 证书校验。真实订阅没经过测试时，不应假设某个节点可用。手动 `select_node` 按有效节点顺序从 1 开始选；目前没有后台测速。订阅下载默认不借用系统代理，必要时可显式指定 `bootstrap_proxy`。生成的凭据配置仅在运行时写入用户临时目录，组织权限取决于本机用户；正常退出删除，强制杀进程后可能残留。
 
 测试：`cargo test --locked`。运行 `check --tun` 只做内核配置检查，不会启动 TUN。Windows CI 编译与单元测试不等于真实 Windows 网络、订阅服务或游戏延迟验收。

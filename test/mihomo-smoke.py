@@ -82,7 +82,7 @@ with serve(Direct) as direct, serve(Upstream) as upstream, tempfile.TemporaryDir
         assert fetch(port, f"http://127.0.0.1:{direct.server_address[1]}/") == b"direct"
         assert fetch(port, "http://github.com/relay-fixture") == b"routed-to-upstream"
         output = subprocess.check_output(base + ["exec", "--", sys.executable, "-c",
-            "import os; print(os.environ['HTTPS_PROXY'])"], text=True)
+            "import os; assert os.environ['HTTPS_PROXY'] == os.environ['ALL_PROXY']; print(os.environ['HTTPS_PROXY'])"], text=True)
         assert output.strip() == f"http://127.0.0.1:{port}"
         print("Mihomo loopback, local direct, developer upstream, and child-only env passed.")
     finally:
