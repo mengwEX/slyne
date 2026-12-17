@@ -1,3 +1,4 @@
+mod browser;
 mod config;
 mod desktop;
 
@@ -48,16 +49,28 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Print a PAC for one expressly configured browser profile, or explain a hostname decision.
+    Browser {
+        #[command(subcommand)]
+        action: BrowserCmd,
+    },
     /// Run a loopback listener. Machine-wide process selection is Windows-only and opt-in.
     Run {
         #[arg(long)]
         tun: bool,
+        #[arg(long, conflicts_with = "tun")]
+        browser_profile: Option<String>,
     },
     /// Run a child process with proxy environment variables; leave the rest of the computer alone.
     Exec {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+}
+#[derive(Subcommand)]
+enum BrowserCmd {
+    Pac { profile: String },
+    Trace { profile: String, hostname: String },
 }
 fn main() {
     let args = Args::parse();
@@ -98,6 +111,19 @@ fn execute(args: Args) -> Result<()> {
         .context("未读取到 relay.toml；先运行 relay-rs init")?;
     let settings: Settings = toml::from_str(&file)
         .map_err(|_| anyhow::anyhow!("relay.toml 无法解析，请检查键名、引号和数组"))?;
+    if let Cmd::Browser { action } = &args.cmd {
+        let (profile, hostname) = match action {
+            BrowserCmd::Pac { profile } => (profile, None),
+            BrowserCmd::Trace { profile, hostname } => (profile, Some(hostname)),
+        };
+        let policy = settings.browser_profiles.get(profile).context("unknown browser profile")?;
+        if let Some(hostname) = hostname {
+            println!("{}", policy.trace(profile, hostname, settings.select_node)?);
+        } else {
+            print!("{}", policy.pac(settings.port)?);
+        }
+        return Ok(());
+    }
     let socket = SocketAddrV4::new(Ipv4Addr::LOCALHOST, settings.port);
     if let Cmd::Status { json } = args.cmd {
         let reachable =
@@ -143,9 +169,9 @@ fn execute(args: Args) -> Result<()> {
                 .unwrap_or(1),
         );
     }
-    let (tun, check, json) = match args.cmd {
-        Cmd::Check { tun, json } => (tun, true, json),
-        Cmd::Run { tun } => (tun, false, false),
+    let (tun, check, json, profile) = match args.cmd {
+        Cmd::Check { tun, json } => (tun, true, json, None),
+        Cmd::Run { tun, browser_profile } => (tun, false, false, browser_profile),
         _ => unreachable!(),
     };
     ensure!(!tun || check || cfg!(windows), "TUN 运行只在 Windows 开放");
@@ -154,7 +180,9 @@ fn execute(args: Args) -> Result<()> {
     }
     let (nodes, skipped) = config::load_nodes(&settings)?;
     let len = nodes.len();
-    let yaml = config::generate(&settings, nodes, tun)?;
+    let profile = profile.as_deref().map(|name| settings.browser_profiles.get(name)
+        .context("unknown browser profile")).transpose()?;
+    let yaml = config::generate_for_browser(&settings, nodes, tun, profile)?;
     let dir = tempfile::Builder::new().prefix("relay-rs-").tempdir()?;
     let cfg = dir.path().join("relay-generated.yaml");
     std::fs::write(&cfg, yaml)?;
