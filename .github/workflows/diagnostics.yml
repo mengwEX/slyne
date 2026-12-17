@@ -1,0 +1,22 @@
+name: Owned loopback observations
+on:
+  push:
+    branches: ['work/relay-diagnostics']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual-observations:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - name: Fetch and verify the engine
+        run: |
+          curl -fsSL --retry 3 https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-linux-amd64-compatible-v1.19.35.gz -o mihomo.gz
+          echo '798912cbd19709af3851cfa774870c60750f6475d78dbf3379b56c68cd81ed6f  mihomo.gz' | sha256sum --check
+          gunzip mihomo.gz
+          chmod +x ./mihomo
+      - run: python3 tests/diagnostic_scope.py target/debug/relay-rs ./mihomo

@@ -1,5 +1,6 @@
 mod config;
 mod desktop;
+mod diagnostics;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -52,6 +53,9 @@ enum Cmd {
     Run {
         #[arg(long)]
         tun: bool,
+        /// Enable authenticated diagnostics on this Relay-owned loopback instance.
+        #[arg(long, conflicts_with = "tun")]
+        diagnostics: bool,
     },
     /// Run a child process with proxy environment variables; leave the rest of the computer alone.
     Exec {
@@ -143,9 +147,9 @@ fn execute(args: Args) -> Result<()> {
                 .unwrap_or(1),
         );
     }
-    let (tun, check, json) = match args.cmd {
-        Cmd::Check { tun, json } => (tun, true, json),
-        Cmd::Run { tun } => (tun, false, false),
+    let (tun, check, json, observe) = match args.cmd {
+        Cmd::Check { tun, json } => (tun, true, json, false),
+        Cmd::Run { tun, diagnostics } => (tun, false, false, diagnostics),
         _ => unreachable!(),
     };
     ensure!(!tun || check || cfg!(windows), "TUN 运行只在 Windows 开放");
@@ -154,7 +158,10 @@ fn execute(args: Args) -> Result<()> {
     }
     let (nodes, skipped) = config::load_nodes(&settings)?;
     let len = nodes.len();
-    let yaml = config::generate(&settings, nodes, tun)?;
+    let mut yaml = config::generate(&settings, nodes, tun)?;
+    let diagnostics = observe
+        .then(|| diagnostics::Session::prepare(&config_path, &mut yaml))
+        .transpose()?;
     let dir = tempfile::Builder::new().prefix("relay-rs-").tempdir()?;
     let cfg = dir.path().join("relay-generated.yaml");
     std::fs::write(&cfg, yaml)?;
@@ -193,6 +200,9 @@ fn execute(args: Args) -> Result<()> {
     let stopping = Arc::new(AtomicBool::new(false));
     let signal = stopping.clone();
     ctrlc::set_handler(move || signal.store(true, Ordering::SeqCst))?;
+    if diagnostics.is_some() {
+        core.stdout(Stdio::null()).stderr(Stdio::null());
+    }
     let mut child = core.spawn().context("无法启动 Mihomo")?;
     let start = Instant::now();
     while TcpStream::connect_timeout(&socket.into(), Duration::from_millis(100)).is_err() {
@@ -205,6 +215,13 @@ fn execute(args: Args) -> Result<()> {
             anyhow::bail!("监听未能启动");
         }
         thread::sleep(Duration::from_millis(80));
+    }
+    if let Some(session) = &diagnostics {
+        if let Err(err) = session.publish_when_ready() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
     }
     println!("代理监听 http://{socket}；Ctrl+C 停止。");
     let mut stop_at = None;
