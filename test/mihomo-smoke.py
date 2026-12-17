@@ -2,6 +2,7 @@
 Run after cargo build: python3 test/mihomo-smoke.py /path/to/mihomo
 """
 import http.client
+import json
 import os
 from pathlib import Path
 import signal
@@ -66,7 +67,10 @@ with serve(Direct) as direct, serve(Upstream) as upstream, tempfile.TemporaryDir
     cfg.write_text(f"core = '{core}'\nport = {port}\n[[manual]]\ntype = 'http'\n"
                    f"server = '127.0.0.1'\nport = {upstream.server_address[1]}\n")
     base = [str(exe), "--config", str(cfg)]
-    subprocess.run(base + ["check"], check=True)
+    pre = json.loads(subprocess.check_output(base + ["status", "--json"]))
+    assert pre["listener_reachable"] is False
+    result = json.loads(subprocess.check_output(base + ["check", "--json"]))
+    assert result["nodes"] == 1 and result["mode"] == "loopback" and result["ok"]
     subprocess.run(base + ["check", "--tun"], check=True)
     proc = subprocess.Popen(base + ["run"], start_new_session=True)
     try:
@@ -79,6 +83,7 @@ with serve(Direct) as direct, serve(Upstream) as upstream, tempfile.TemporaryDir
                 time.sleep(.1)
         else:
             raise AssertionError("loopback listener never came up")
+        assert json.loads(subprocess.check_output(base + ["status", "--json"]))["listener_reachable"]
         assert fetch(port, f"http://127.0.0.1:{direct.server_address[1]}/") == b"direct"
         assert fetch(port, "http://github.com/relay-fixture") == b"routed-to-upstream"
         output = subprocess.check_output(base + ["exec", "--", sys.executable, "-c",

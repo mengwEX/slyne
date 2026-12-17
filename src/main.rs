@@ -21,7 +21,7 @@ use std::{
     about = "A direct-by-default split proxy for development tools"
 )]
 struct Args {
-    #[arg(long, default_value = "relay.toml")]
+    #[arg(long, global = true, default_value = "relay.toml")]
     config: PathBuf,
     #[command(subcommand)]
     cmd: Cmd,
@@ -30,10 +30,17 @@ struct Args {
 enum Cmd {
     /// Create an example config without overwriting an existing file.
     Init,
+    /// Report whether the configured loopback port is reachable.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
     /// Validate the subscription, compiled rules, and Mihomo configuration without changing networking.
     Check {
         #[arg(long)]
         tun: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Run a loopback listener. Machine-wide process selection is Windows-only and opt-in.
     Run {
@@ -47,8 +54,21 @@ enum Cmd {
     },
 }
 fn main() {
-    if let Err(e) = execute(Args::parse()) {
-        eprintln!("{e:#}");
+    let args = Args::parse();
+    let json = matches!(
+        args.cmd,
+        Cmd::Status { json: true } | Cmd::Check { json: true, .. }
+    );
+    if let Err(e) = execute(args) {
+        if json {
+            // Error details may include private local file names. Stable automation output avoids them.
+            println!(
+                "{}",
+                serde_json::json!({"schema":1,"ok":false,"error":"operation_failed"})
+            );
+        } else {
+            eprintln!("{e:#}");
+        }
         std::process::exit(1);
     }
 }
@@ -69,6 +89,23 @@ fn execute(args: Args) -> Result<()> {
     let settings: Settings = toml::from_str(&file)
         .map_err(|_| anyhow::anyhow!("relay.toml 无法解析，请检查键名、引号和数组"))?;
     let socket = SocketAddrV4::new(Ipv4Addr::LOCALHOST, settings.port);
+    if let Cmd::Status { json } = args.cmd {
+        let reachable =
+            TcpStream::connect_timeout(&socket.into(), Duration::from_millis(300)).is_ok();
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"schema":1,"ok":true,"host":"127.0.0.1","port":settings.port,
+                "listener_reachable":reachable,"listener_identity_verified":false})
+            );
+        } else {
+            println!(
+                "{socket}：{}（仅检查端口，不证明进程身份）",
+                if reachable { "可连接" } else { "未监听" }
+            );
+        }
+        return Ok(());
+    }
     if let Cmd::Exec { command } = args.cmd {
         TcpStream::connect_timeout(&socket.into(), Duration::from_secs(1))
             .context("本地代理没启动，请先运行 relay-rs run")?;
@@ -96,9 +133,9 @@ fn execute(args: Args) -> Result<()> {
                 .unwrap_or(1),
         );
     }
-    let (tun, check) = match args.cmd {
-        Cmd::Check { tun } => (tun, true),
-        Cmd::Run { tun } => (tun, false),
+    let (tun, check, json) = match args.cmd {
+        Cmd::Check { tun, json } => (tun, true, json),
+        Cmd::Run { tun } => (tun, false, false),
         _ => unreachable!(),
     };
     ensure!(!tun || check || cfg!(windows), "TUN 运行只在 Windows 开放");
@@ -128,7 +165,15 @@ fn execute(args: Args) -> Result<()> {
         status.success(),
         "Mihomo 拒绝生成的配置。检查内核版本、节点协议和可选地域规则数据；为保护节点凭据，未打印内核日志。"
     );
-    println!("配置通过：{len} 个节点，跳过 {skipped} 个不支持的项；未知流量直连。");
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"schema":1,"ok":true,"nodes":len,"skipped":skipped,
+            "mode":if tun {"tun"} else {"loopback"},"unmatched":"direct","port":settings.port})
+        );
+    } else {
+        println!("配置通过：{len} 个节点，跳过 {skipped} 个不支持的项；未知流量直连。");
+    }
     if check {
         return Ok(());
     }
