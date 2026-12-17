@@ -1,0 +1,253 @@
+//! The window talks only to the installed Relay companion, never to the network.
+use serde::Deserialize;
+use std::{
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use zeroize::Zeroizing;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Application {
+    pub name: String,
+    pub path: String,
+    pub selected: bool,
+    pub running: bool,
+}
+
+#[derive(Default, Debug, Deserialize)]
+pub struct Reply {
+    pub ok: bool,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub mode: String,
+    pub apps: Option<Vec<Application>>,
+}
+
+impl Reply {
+    pub fn active(&self) -> bool {
+        self.ok && self.running && self.mode == "app-routing"
+    }
+}
+
+#[derive(Clone)]
+pub struct Cli {
+    binary: PathBuf,
+    config: Option<PathBuf>,
+}
+
+pub struct Call {
+    pub verb: &'static str,
+    pub body: Option<Zeroizing<Vec<u8>>>,
+}
+impl Call {
+    pub fn plain(verb: &'static str) -> Self {
+        Self { verb, body: None }
+    }
+    pub fn json(verb: &'static str, body: impl serde::Serialize) -> Result<Self, &'static str> {
+        let body = serde_json::to_vec(&body).map_err(|_| "Could not encode the request.")?;
+        Ok(Self {
+            verb,
+            body: Some(Zeroizing::new(body)),
+        })
+    }
+}
+
+const OUTPUT_LIMIT: u64 = 2 * 1024 * 1024;
+
+impl Cli {
+    pub fn adjacent(config: Option<PathBuf>) -> Result<Self, &'static str> {
+        let exe = std::env::current_exe().map_err(|_| "Could not locate the installed app.")?;
+        let name = if cfg!(windows) {
+            "relay-rs.exe"
+        } else {
+            "relay-rs"
+        };
+        let binary = exe.with_file_name(name);
+        if !binary.is_file() {
+            return Err("The Relay command-line companion is missing. Reinstall Relay RS.");
+        }
+        Ok(Self { binary, config })
+    }
+
+    pub fn call(&self, call: Call) -> Result<Reply, &'static str> {
+        self.call_with_timeout(call, Duration::from_secs(25))
+    }
+
+    fn call_with_timeout(&self, call: Call, timeout: Duration) -> Result<Reply, &'static str> {
+        if !self.binary.is_file() {
+            return Err("The Relay command-line companion is missing. Reinstall Relay RS.");
+        }
+        let mut command = Command::new(&self.binary);
+        if let Some(path) = &self.config {
+            command.arg("--config").arg(absolute_config(path)?);
+        }
+        command
+            .args(["desktop", call.verb])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .stdin(if call.body.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = command
+            .spawn()
+            .map_err(|_| "Could not launch the Relay companion.")?;
+        // Both pipes are serviced while the deadline is running. No terminal or argument
+        // contains the subscription, and stdout/stderr are never shown or logged.
+        let out = child.stdout.take().expect("piped stdout");
+        let reader = thread::spawn(move || {
+            let mut data = Zeroizing::new(Vec::new());
+            out.take(OUTPUT_LIMIT + 1).read_to_end(&mut data)?;
+            Ok::<_, std::io::Error>(data)
+        });
+        let writer = call.body.map(|body| {
+            let mut input = child.stdin.take().expect("piped stdin");
+            thread::spawn(move || input.write_all(&body))
+        });
+        let deadline = Instant::now() + timeout;
+        let mut exit = None;
+        loop {
+            if exit.is_none() {
+                match child.try_wait() {
+                    Ok(status) => exit = status,
+                    Err(_) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err("Could not read the Relay companion's exit status.");
+                    }
+                }
+            }
+            if exit.is_some()
+                && reader.is_finished()
+                && writer.as_ref().is_none_or(|w| w.is_finished())
+            {
+                break;
+            }
+            if Instant::now() >= deadline {
+                if exit.is_none() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                return Err("The Relay companion did not respond in time.");
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        if let Some(writer) = writer {
+            writer
+                .join()
+                .map_err(|_| "Could not write to the Relay companion.")?
+                .map_err(|_| "Could not write to the Relay companion.")?;
+        }
+        let bytes = reader
+            .join()
+            .map_err(|_| "Could not read the Relay companion response.")?
+            .map_err(|_| "Could not read the Relay companion response.")?;
+        if bytes.len() as u64 > OUTPUT_LIMIT {
+            return Err("The Relay companion returned too much data.");
+        }
+        let reply: Reply = serde_json::from_slice(&bytes)
+            .map_err(|_| "Invalid response from the Relay companion. Update both together.")?;
+        if !exit.is_some_and(|status| status.success()) && reply.ok {
+            return Err("The Relay companion exited unexpectedly.");
+        }
+        Ok(reply)
+    }
+}
+
+fn absolute_config(path: &Path) -> Result<PathBuf, &'static str> {
+    if path.is_absolute() {
+        return Ok(path.to_owned());
+    }
+    std::env::current_dir()
+        .map(|cwd| cwd.join(path))
+        .map_err(|_| "Could not locate the Relay configuration.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routing_needs_positive_verified_mode() {
+        for json in [
+            r#"{"ok":false,"running":true,"mode":"app-routing"}"#,
+            r#"{"ok":true,"running":true,"mode":"unavailable"}"#,
+            r#"{"ok":true,"running":false,"mode":"app-routing"}"#,
+        ] {
+            assert!(!serde_json::from_str::<Reply>(json).unwrap().active());
+        }
+        assert!(
+            serde_json::from_str::<Reply>(r#"{"ok":true,"running":true,"mode":"app-routing"}"#)
+                .unwrap()
+                .active()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn companion_uses_json_stdin_and_reports_verified_state() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "relay-desktop-cli-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        struct TestDir(PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TestDir(dir);
+        let cli = Cli {
+            binary: dir.0.join("relay-rs"),
+            config: None,
+        };
+        std::fs::write(
+            &cli.binary,
+            r#"#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = desktop ] || exit 1
+if [ "$2" = import ]; then
+    read -r body || [ -n "$body" ] || exit 1
+    [ "$body" = '{"source":"https://example.test/secret-fixture"}' ] || exit 1
+    printf '{"ok":true}\n'
+elif [ "$2" = status ]; then
+    printf '{"ok":true,"running":true,"mode":"app-routing"}\n'
+else
+    exit 1
+fi
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli.binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let imported = cli
+            .call(
+                Call::json(
+                    "import",
+                    serde_json::json!({
+                        "source": "https://example.test/secret-fixture"
+                    }),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(imported.ok && !imported.active());
+        assert!(cli.call(Call::plain("status")).unwrap().active());
+    }
+}

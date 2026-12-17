@@ -1,0 +1,17 @@
+[package]
+name = "relay-rs-desktop"
+version = "0.1.2"
+edition = "2024"
+publish = false
+
+[features]
+preview = ["rune/tooling"]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "0bd6f37c65af1d6a191e5e3b0dbcee6afea3ed6e", default-features = false, features = ["accessibility", "animated", "cpu-boot", "dbus", "desktop-shell", "embedded-fonts", "headless", "native-file-dialog", "metal-backend", "partial-damage", "png", "text-edit", "wgsl-compiler", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1"
+
+[profile.release]
+strip = true
