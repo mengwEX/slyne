@@ -1,17 +1,38 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+mod brand;
 mod cli;
+mod ui;
+mod updates_panel;
 use cli::{Application, Call, Cli, Reply};
 use rune::{
-    App, AppHandle, AppSpec, CloseResponse, Cx, El, FileDialogOptions, QuitResponse, ScrollSpec,
-    SecretInput, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, col, el, oklch, row,
-    secret_input, text,
-    tok::{self, Theme, type_},
+    App, AppHandle, AppSpec, CloseResponse, FileDialogOptions, QuitResponse, SecretInput, Tray,
+    TrayEvent, TrayItem, TraySpec, Tx,
 };
 use std::{path::PathBuf, sync::mpsc, thread};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Overview,
+    Settings,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsSection {
+    Connection,
+    Updates,
+    Diagnostics,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AppFilter {
+    Selected,
+    Running,
+}
+
 struct State {
+    screen: Screen,
+    section: SettingsSection,
+    filter: AppFilter,
     app: Option<AppHandle<Self>>,
     cli: Option<Cli>,
     tray_ready: bool,
@@ -27,6 +48,9 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            screen: Screen::Overview,
+            section: SettingsSection::Connection,
+            filter: AppFilter::Selected,
             app: None,
             cli: None,
             tray_ready: false,
@@ -212,237 +236,6 @@ impl State {
     }
 }
 
-fn button(
-    id: &'static str,
-    title: &'static str,
-    t: Theme,
-    enabled: bool,
-    action: impl Fn(&mut State, &mut Tx) + 'static,
-) -> El {
-    let base = row()
-        .key(id)
-        .role("button")
-        .label(title)
-        .focusable(enabled)
-        .disabled(!enabled)
-        .h(36.0)
-        .px(12.0)
-        .center()
-        .radius(9.0)
-        .fill(t.control_off)
-        .border(1.0, t.card_border)
-        .child(text(title).font(type_::LABEL).color(if enabled {
-            t.text
-        } else {
-            t.text_secondary
-        }));
-    if enabled {
-        base.hover(t.hover).on_press(action)
-    } else {
-        base
-    }
-}
-
-fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let dark = cx.system_dark();
-    let t = tok::theme(dark);
-    let green = oklch(if dark { 0.77 } else { 0.49 }, 0.14, 164.0);
-    let active = s.status.as_ref().is_some_and(Reply::active);
-    let status = if active {
-        "Routing selected applications"
-    } else {
-        match &s.status {
-            None => "Routing status unknown",
-            Some(r) if !r.ok => "Routing status unavailable",
-            Some(r) if r.mode == "unavailable" => "App routing unavailable",
-            Some(_) => "Routing stopped",
-        }
-    };
-    let ready = s.ready();
-    let caption = |label: &'static str| text(label).font(type_::LABEL).color(t.text_secondary);
-    let header = row()
-        .w_full()
-        .justify_between()
-        .center_y()
-        .child(
-            col()
-                .gap(5.0)
-                .child(text("Relay RS").font(type_::TITLE).color(t.text))
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(el().size(7.0, 7.0).radius(4.0).fill(if active {
-                            green
-                        } else {
-                            t.text_secondary
-                        }))
-                        .child(text(status).font(type_::BODY).color(if active {
-                            green
-                        } else {
-                            t.text_secondary
-                        })),
-                ),
-        )
-        .child(button(
-            "power",
-            if active {
-                "Stop routing"
-            } else {
-                "Start routing"
-            },
-            t,
-            ready,
-            move |s, _| {
-                if active {
-                    s.dispatch(Job::Stop, Call::plain("stop"));
-                } else {
-                    s.dispatch(Job::Start, Call::plain("start"));
-                }
-            },
-        ));
-    let subscription = col()
-        .w_full()
-        .gap(8.0)
-        .child(caption("SUBSCRIPTION"))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(
-                    el().grow(1.0)
-                        .min_w(0.0)
-                        .h(36.0)
-                        .px(12.0)
-                        .center_y()
-                        .radius(9.0)
-                        .fill(t.card)
-                        .border(1.0, t.card_border)
-                        .child(
-                            secret_input(&s.subscription, type_::BODY)
-                                .key("subscription")
-                                .label("Subscription address or local path")
-                                .placeholder("Subscription address", t.text_secondary)
-                                .color(t.text)
-                                .on_secret_edit(|s: &mut State| &mut s.subscription),
-                        ),
-                )
-                .child(button("import", "Import", t, ready, |s, _| {
-                    s.import_field()
-                }))
-                .child(button(
-                    "choose-subscription",
-                    "Choose file…",
-                    t,
-                    ready,
-                    State::import_file,
-                )),
-        );
-
-    let mut apps = col().key("app-list").w_full().gap(4.0);
-    if s.apps.is_empty() {
-        apps = apps.child(
-            text("No applications listed. Choose an app file or refresh.")
-                .font(type_::BODY)
-                .color(t.text_secondary),
-        );
-    }
-    for (i, app) in s.apps.iter().enumerate() {
-        let path = app.path.clone();
-        let selected = app.selected;
-        let name = app.name.clone();
-        let meta = if app.running {
-            "Running"
-        } else {
-            "Not running"
-        };
-        let mut item = row()
-            .key(format!("app-{i}"))
-            .w_full()
-            .h(45.0)
-            .px(12.0)
-            .gap(10.0)
-            .center_y()
-            .radius(9.0)
-            .fill(t.card)
-            .border(1.0, t.card_border)
-            .role("switch")
-            .label(name.clone())
-            .checked(selected)
-            .focusable(ready)
-            .disabled(!ready)
-            .child(
-                row()
-                    .size(30.0, 18.0)
-                    .radius(9.0)
-                    .center_y()
-                    .fill(if selected { green } else { t.control_off })
-                    .child(
-                        el().size(12.0, 12.0)
-                            .radius(6.0)
-                            .fill(t.knob)
-                            .absolute(if selected { 15.0 } else { 3.0 }, 3.0),
-                    ),
-            )
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(text(name).font(type_::BODY).color(t.text).truncate_fade())
-                    .child(
-                        text(app.path.clone())
-                            .font(type_::LABEL)
-                            .color(t.text_secondary)
-                            .truncate_fade(),
-                    ),
-            )
-            .child(text(meta).font(type_::LABEL).color(t.text_secondary));
-        if ready {
-            item = item
-                .hover(t.hover)
-                .on_press(move |s: &mut State| s.select(&path, !selected));
-        }
-        apps = apps.child(item);
-    }
-    let applications = col().key("apps").w_full().grow(1.0).min_h(0.0).gap(7.0)
-        .child(row().w_full().gap(8.0).center_y()
-            .child(caption("APPLICATIONS").grow(1.0))
-            .child(button("add-app", "Choose app…", t, ready, |_, tx| {
-                tx.open_file(FileDialogOptions { title: "Select an application".into(), ..FileDialogOptions::default() }, |s: &mut State, answer, _| match answer {
-                    Ok(Some(path)) => match path.to_str() {
-                        Some(path) => s.select(path, true),
-                        None => s.message = "Use an application path that can be represented as text.",
-                    },
-                    Ok(None) => (),
-                    Err(_) => s.message = "Could not open the application picker. Select from the running list.",
-                });
-            }))
-            .child(button("refresh", "Refresh", t, ready, |s, _| s.refresh())))
-        .child(caption("Changes apply to new connections. Relay skips unselected apps."))
-        .child(apps.scroll(ScrollSpec::default()).grow(1.0).min_h(0.0));
-    col()
-        .key("relay-root")
-        .w_full()
-        .h_full()
-        .padding(20.0)
-        .gap(16.0)
-        .fill(t.bg)
-        .child(header)
-        .child(subscription)
-        .child(applications)
-        .child(
-            text(if s.message.is_empty() {
-                "Relay RS  ·  "
-            } else {
-                s.message
-            })
-            .key("message")
-            .font(type_::BODY)
-            .color(t.text_secondary),
-        )
-}
-
 fn main() {
     let packaged_preview = cfg!(target_os = "windows")
         && option_env!("RELAY_DESKTOP_WINDOWS_PACKAGE_PREVIEW").is_some();
@@ -460,7 +253,11 @@ fn main() {
             if packaged_preview {
                 let data = std::env::var_os("LOCALAPPDATA")
                     .unwrap_or_else(|| std::env::temp_dir().into_os_string());
-                Some(PathBuf::from(data).join("RelayRSPreview").join("relay.toml"))
+                Some(
+                    PathBuf::from(data)
+                        .join("RelayRSPreview")
+                        .join("relay.toml"),
+                )
             } else {
                 None
             }
@@ -475,26 +272,30 @@ fn main() {
     if !headless && !rune::single_instance(app_id) {
         return;
     }
+    if !headless {
+        brand::setup_window_icon();
+    }
     let app = App::new(AppSpec::<State> {
         scenes: if headless {
-            &[("routing", |s| {
-                s.status = Some(Reply {
-                    ok: true,
-                    running: true,
-                    mode: "app-routing".into(),
-                    apps: None,
-                });
-                s.apps = vec![Application {
-                    name: "Example editor".into(),
-                    path: "C:\\Apps\\Editor.exe".into(),
-                    selected: true,
-                    running: true,
-                }];
-            })]
+            &[
+                ("inactive-preview", |s| {
+                    preview_fixture(s, "unavailable", false, false)
+                }),
+                ("routing", |s| preview_fixture(s, "app-routing", true, true)),
+                ("connection", |s| {
+                    preview_fixture(s, "unavailable", false, false);
+                    s.screen = Screen::Settings;
+                }),
+                ("failed", |s| {
+                    preview_fixture(s, "unavailable", false, false);
+                    s.status = None;
+                }),
+            ]
         } else {
             &[]
         },
-        ..AppSpec::new(app_name, (560.0, 550.0), State::default, view)
+        min_size: Some((410.0, 470.0)),
+        ..AppSpec::new(app_name, (820.0, 520.0), State::default, ui::view)
     })
     .on_close_request(|s, tx| {
         if s.tray_ready {
@@ -517,7 +318,7 @@ fn main() {
     let handle = app.handle();
     let tray_handle = handle.clone();
     let tray = Tray::new(
-        TraySpec::new(app_id, app_name, relay_icon())
+        TraySpec::new(app_id, app_name, brand::tray_icon())
             .tooltip(app_name)
             .menu(vec![
                 TrayItem::action("open", "Open Relay RS"),
@@ -582,19 +383,32 @@ fn main() {
     drop(tray);
 }
 
-fn relay_icon() -> TrayIcon {
-    const D: u32 = 32;
-    let mut rgba = vec![0; (D * D * 4) as usize];
-    for y in 0..D {
-        for x in 0..D {
-            let dx = x as f32 - 15.5;
-            let dy = y as f32 - 15.5;
-            let ring = (1.8 - ((dx * dx + dy * dy).sqrt() - 10.0).abs()).clamp(0.0, 1.0);
-            let mark =
-                (2.0 - (dy + dx * 0.65).abs()).clamp(0.0, 1.0) * (7.5 - dx.abs()).clamp(0.0, 1.0);
-            let idx = ((y * D + x) * 4) as usize;
-            rgba[idx..idx + 4].copy_from_slice(&[56, 185, 150, (ring.max(mark) * 255.0) as u8]);
-        }
-    }
-    TrayIcon::rgba(D, D, rgba).template(true)
+fn preview_fixture(s: &mut State, mode: &str, running: bool, subscription: bool) {
+    s.status = Some(Reply {
+        ok: true,
+        running,
+        mode: mode.into(),
+        apps: None,
+        subscription_configured: subscription,
+    });
+    s.apps = [
+        (
+            "ChatGPT.exe",
+            r"C:\Program Files\WindowsApps\OpenAI.Codex_fixture\ChatGPT.exe",
+            true,
+            true,
+        ),
+        ("Firefox.exe", r"C:\Apps\Firefox.exe", true, true),
+        ("Linear.exe", r"C:\Apps\Linear.exe", false, true),
+        ("Editor.exe", r"C:\Apps\Editor.exe", false, false),
+        ("Terminal.exe", r"C:\Apps\Terminal.exe", false, true),
+    ]
+    .into_iter()
+    .map(|(name, path, selected, running)| Application {
+        name: name.into(),
+        path: path.into(),
+        selected,
+        running,
+    })
+    .collect();
 }

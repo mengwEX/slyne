@@ -3,7 +3,7 @@ on:
   pull_request:
     paths: ['desktop/**', 'packaging/*desktop*', 'src/**', 'tests/**', 'Cargo.*', '.github/workflows/desktop.yml']
   push:
-    branches: ['desktop-integration']
+    branches: ['desktop-integration', 'work/relay-redesign']
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,7 +33,8 @@ jobs:
           $cli = (Resolve-Path target/x86_64-pc-windows-msvc/release/relay-rs.exe).Path
           $desktop = (Resolve-Path desktop/target/x86_64-pc-windows-msvc/release/relay-rs-desktop.exe).Path
           $msi = Join-Path $PWD "dist/relay-rs-$version-windows-x64-desktop-preview.msi"
-          & ./.wix/wix.exe build -arch x64 -d "Version=$version" -d "Cli=$cli" -d "Desktop=$desktop" -o $msi packaging/relay-desktop.wxs
+          $icon = (Resolve-Path desktop/assets/relay.ico).Path
+          & ./.wix/wix.exe build -arch x64 -d "Version=$version" -d "Cli=$cli" -d "Desktop=$desktop" -d "Icon=$icon" -o $msi packaging/relay-desktop.wxs
           $legacy = Join-Path $env:RUNNER_TEMP 'relay-cli-side-by-side-fixture.msi'
           & ./.wix/wix.exe build -arch x64 -d "Version=0.1.1" -d "Payload=$cli" -o $legacy packaging/relay.wxs
           $legacyInstall = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn /norestart' -f $legacy) -WindowStyle Hidden -PassThru -Wait
@@ -51,6 +52,15 @@ jobs:
             if (!(Test-Path $shortcut)) { throw 'Missing Start Menu shortcut' }
             $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
             if ($target -ne (Join-Path $folder 'relay-rs-desktop.exe') -or !(Test-Path $target)) { throw 'Incorrect desktop shortcut target' }
+            Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class RelayIconVerification {
+              [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+              public static extern uint ExtractIconEx(string path, int index, IntPtr large, IntPtr small, uint count);
+          }
+          '@
+            if ([RelayIconVerification]::ExtractIconEx($target, -1, [IntPtr]::Zero, [IntPtr]::Zero, 0) -lt 1) { throw 'The Start Menu target has no embedded Relay icon' }
             $cli = Join-Path $folder 'relay-rs.exe'
             $status = (& $cli --config desktop-empty.toml desktop status | ConvertFrom-Json)
             if (-not $status.ok -or $status.running) { throw 'Installed CLI status failed' }
@@ -81,6 +91,7 @@ jobs:
           test -n "$app"
           lipo "$app/Contents/MacOS/relay-rs-desktop" -verify_arch arm64 x86_64
           test -x "$app/Contents/MacOS/relay-rs"
+          test -s "$app/Contents/Resources/Relay.icns"
       - name: Linux desktop DEB
         if: runner.os == 'Linux'
         shell: bash
@@ -94,6 +105,7 @@ jobs:
           sudo dpkg -i dist/*.deb
           test -x /usr/bin/relay-rs-desktop
           test -f /usr/share/applications/io.github.mengwex.relay-rs.desktop
+          test -s /usr/share/icons/hicolor/scalable/apps/io.github.mengwex.relay-rs.svg
           if ldd /usr/bin/relay-rs-desktop | grep 'not found'; then exit 1; fi
           /usr/bin/relay-rs desktop status
           sudo dpkg -r relay-rs

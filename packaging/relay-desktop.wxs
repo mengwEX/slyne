@@ -4,6 +4,8 @@
            Scope="perUser">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Relay RS is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <Icon Id="RelayMark.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="RelayMark.ico" />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="Relay RS Preview">
         <Component Id="RelayCommand" Guid="e53939a5-c33b-44b7-b503-7d39fed8856a">

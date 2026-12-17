@@ -25,6 +25,8 @@ pub struct Reply {
     #[serde(default)]
     pub mode: String,
     pub apps: Option<Vec<Application>>,
+    #[serde(default)]
+    pub subscription_configured: bool,
 }
 
 impl Reply {

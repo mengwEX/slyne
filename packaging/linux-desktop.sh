@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cli=$1 desktop=$2 version=$3 out=$4
+assets="$(cd "$(dirname "${BASH_SOURCE[0]}")/../desktop/assets" && pwd)"
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
-mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/applications" "$(dirname "$out")"
+mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/applications" "$root/usr/share/icons/hicolor/scalable/apps" "$(dirname "$out")"
 install -m 755 "$cli" "$root/usr/bin/relay-rs"
 install -m 755 "$desktop" "$root/usr/bin/relay-rs-desktop"
+install -m 644 "$assets/relay-mark.svg" "$root/usr/share/icons/hicolor/scalable/apps/io.github.mengwex.relay-rs.svg"
 cat > "$root/usr/share/applications/io.github.mengwex.relay-rs.desktop" <<ENTRY
 [Desktop Entry]
 Name=Relay RS
 Comment=Manage per-application network routing
 Exec=/usr/bin/relay-rs-desktop
+Icon=io.github.mengwex.relay-rs
 Terminal=false
 Type=Application
 Categories=Network;
