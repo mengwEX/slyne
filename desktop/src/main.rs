@@ -480,14 +480,15 @@ fn main() {
         },
         ..AppSpec::new("Relay RS", (560.0, 550.0), State::default, view)
     })
-    .on_close_request(|s, _| {
+    .on_close_request(|s, tx| {
         if s.tray_ready {
             s.subscription = SecretInput::new("");
             // Closing releases the window; the process and the Relay service remain alive.
             CloseResponse::Close
-        } else if s.request_quit() == QuitResponse::Quit {
-            CloseResponse::Close
         } else {
+            if s.request_quit() == QuitResponse::Quit {
+                tx.quit();
+            }
             CloseResponse::Defer
         }
     })
@@ -520,12 +521,20 @@ fn main() {
                 tray_handle.open();
                 tray_handle.update(|s, _| s.refresh());
             }
-            TrayEvent::Menu(id) if id == "quit" => tray_handle.quit(),
+            TrayEvent::Menu(id) if id == "quit" => tray_handle.update(|s, tx| {
+                // Force-quit bypasses quit-request hooks, and the main window may already be
+                // closed. Route the stop through the retained app runtime explicitly.
+                if s.request_quit() == QuitResponse::Quit {
+                    tx.quit();
+                }
+            }),
+            TrayEvent::HostChanged(shown) => tray_handle.update(move |s, _| s.tray_ready = shown),
             _ => {}
         },
     )
     .ok();
-    let tray_ready = tray.is_some();
+    let tray_exists = tray.is_some();
+    let tray_ready = tray.as_ref().and_then(Tray::host_shown).unwrap_or(false);
     let (sender, receiver) = mpsc::sync_channel(1);
     let init_handle = handle.clone();
     thread::spawn(move || {
@@ -544,7 +553,7 @@ fn main() {
             }
         });
     });
-    let app = if tray_ready {
+    let app = if tray_exists {
         app.keep_running().release_gpu_when_closed()
     } else {
         app
