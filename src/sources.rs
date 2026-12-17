@@ -1,0 +1,373 @@
+//! Independent, user-owned source snapshots. Each mutation is lock-protected and atomic.
+use crate::{
+    config,
+    desktop::{lock_settings, write_private},
+};
+use anyhow::{Result, ensure};
+use ring::{
+    digest,
+    rand::{SecureRandom, SystemRandom},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+const MAX_STORE: u64 = 16 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct Store {
+    schema: u32,
+    sources: BTreeMap<String, Source>,
+    selection: Option<Selection>,
+}
+impl Default for Store {
+    fn default() -> Self {
+        Self {
+            schema: 1,
+            sources: BTreeMap::new(),
+            selection: None,
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct Source {
+    label: String,
+    nodes: Vec<Node>,
+    #[serde(default)]
+    allowance: Option<crate::allowance::Report>,
+}
+#[derive(Serialize, Deserialize)]
+struct Node {
+    id: String,
+    label: String,
+    fingerprint: String,
+    config: serde_yaml_ng::Value,
+}
+#[derive(Serialize, Deserialize)]
+struct Selection {
+    source_id: String,
+    node_id: String,
+    fingerprint: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Import {
+    source_id: String,
+    label: String,
+    source: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pick {
+    source_id: String,
+    node_id: String,
+}
+
+fn path_of(profile: &Path) -> Result<PathBuf> {
+    let mut name = profile
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("invalid_profile_path"))?
+        .to_os_string();
+    name.push(".sources.json");
+    Ok(profile.with_file_name(name))
+}
+
+fn read(profile: &Path) -> Result<Option<Store>> {
+    let f = match fs::File::open(path_of(profile)?) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => anyhow::bail!("source_store_unreadable"),
+    };
+    let mut bytes = Vec::new();
+    f.take(MAX_STORE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("source_store_unreadable"))?;
+    ensure!(bytes.len() as u64 <= MAX_STORE, "source_store_too_large");
+    let out: Store =
+        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid_source_store"))?;
+    ensure!(out.schema == 1, "unsupported_source_store");
+    Ok(Some(out))
+}
+
+fn save(profile: &Path, store: &Store) -> Result<()> {
+    let data =
+        serde_json::to_vec(store).map_err(|_| anyhow::anyhow!("source_store_encode_failed"))?;
+    ensure!(data.len() as u64 <= MAX_STORE, "source_store_too_large");
+    write_private(&path_of(profile)?, &data)
+        .map_err(|_| anyhow::anyhow!("source_store_write_failed"))
+}
+
+fn id_is_valid(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 48
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+fn public_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 120
+        && label
+            .chars()
+            .all(|c| c.is_alphanumeric() || " -_.()".contains(c))
+}
+
+pub(crate) fn local_file(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(path.components().next(), Some(Component::Prefix(p))
+            if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+    }
+    #[cfg(not(windows))]
+    true
+}
+
+fn new_id() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("node_identity_unavailable"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn same_selection(store: &Store) -> Option<&Node> {
+    let s = store.selection.as_ref()?;
+    store
+        .sources
+        .get(&s.source_id)?
+        .nodes
+        .iter()
+        .find(|n| n.id == s.node_id && n.fingerprint == s.fingerprint)
+}
+
+fn inventory(store: &Store) -> Value {
+    let sources: Vec<Value> = store.sources.iter().map(|(id, s)| {
+        let nodes: Vec<Value> = s.nodes.iter().map(|n| json!({"id":n.id,"label":n.label})).collect();
+        json!({"id":id,"label":s.label,"nodes":nodes,"allowance":s.allowance.as_ref().map(crate::allowance::Report::view).unwrap_or_else(||crate::allowance::Report::default().view())})
+    }).collect();
+    let selection = store.selection.as_ref().map(|s| {
+        json!({
+            "source_id":s.source_id, "node_id":s.node_id,
+            "state":if same_selection(store).is_some() {"available"} else {"missing"}
+        })
+    });
+    json!({"schema":1,"ok":true,"sources":sources,"selection":selection,"applied_live":false})
+}
+
+pub fn list(profile: &Path) -> Result<Value> {
+    Ok(inventory(&read(profile)?.unwrap_or_default()))
+}
+
+/// Non-secret preference for a planned browser trace. None means legacy ordinal selection.
+pub fn preference(profile: &Path) -> Result<Option<Value>> {
+    Ok(read(profile)?.map(|s| match s.selection.as_ref() {
+        Some(p) => json!({"source_id":p.source_id, "node_id":p.node_id,
+            "state":if same_selection(&s).is_some() {"available"} else {"missing"}}),
+        None => json!({"state":"unselected"}),
+    }))
+}
+
+pub fn configured(profile: &Path) -> Result<bool> {
+    Ok(read(profile)?.is_some_and(|s| !s.sources.is_empty()))
+}
+
+pub fn select(profile: &Path, pick: Pick) -> Result<Value> {
+    let _lock = lock_settings(profile)?;
+    let mut store = read(profile)?.ok_or_else(|| anyhow::anyhow!("source_not_found"))?;
+    let node = store
+        .sources
+        .get(&pick.source_id)
+        .and_then(|p| p.nodes.iter().find(|n| n.id == pick.node_id))
+        .ok_or_else(|| anyhow::anyhow!("node_not_found_in_source"))?;
+    store.selection = Some(Selection {
+        source_id: pick.source_id,
+        node_id: pick.node_id,
+        fingerprint: node.fingerprint.clone(),
+    });
+    save(profile, &store)?;
+    Ok(inventory(&store))
+}
+
+fn display_label(raw: &serde_yaml_ng::Value) -> String {
+    let Some(label) = raw
+        .get("name")
+        .and_then(serde_yaml_ng::Value::as_str)
+        .map(str::trim)
+    else {
+        return "Unnamed node".into();
+    };
+    let secret_fields = [
+        "server",
+        "password",
+        "username",
+        "uuid",
+        "obfs-password",
+        "protocol-param",
+        "obfs-param",
+    ];
+    if public_label(label)
+        && !secret_fields.iter().any(|f| {
+            raw.get(f)
+                .and_then(serde_yaml_ng::Value::as_str)
+                .is_some_and(|s| {
+                    !s.is_empty() && (label == s || (s.len() >= 4 && label.contains(s)))
+                })
+        })
+    {
+        label.into()
+    } else {
+        "Unnamed node".into()
+    }
+}
+
+// Legacy format is merely the first local-file adapter. Store/CLI identity is format neutral.
+fn read_local_adapter(
+    source: &Path,
+) -> Result<(Vec<(String, String, serde_yaml_ng::Value)>, usize)> {
+    ensure!(
+        local_file(source) && source.is_file(),
+        "source_requires_absolute_local_file"
+    );
+    let bytes = config::read_bounded(
+        fs::File::open(source).map_err(|_| anyhow::anyhow!("source_file_unreadable"))?,
+    )
+    .map_err(|_| anyhow::anyhow!("source_file_unreadable_or_too_large"))?;
+    let raw = config::parse_subscription(&bytes)
+        .map_err(|_| anyhow::anyhow!("unsupported_source_format"))?;
+    let mut out = Vec::new();
+    let mut skipped = 0;
+    for entry in &raw {
+        let Ok((mut cleaned, _)) = config::sanitize_nodes(vec![entry.clone()]) else {
+            skipped += 1;
+            continue;
+        };
+        let node = cleaned.pop().expect("sanitizer must return one node");
+        // Strip label before fingerprinting. The sanitizer already supplies a canonical internal name;
+        // JSON roundtrip uses sorted object keys regardless of upstream key ordering.
+        let canonical =
+            serde_json::to_value(&node).map_err(|_| anyhow::anyhow!("invalid_node_value"))?;
+        let bytes =
+            serde_json::to_vec(&canonical).map_err(|_| anyhow::anyhow!("invalid_node_value"))?;
+        let fingerprint: String = digest::digest(&digest::SHA256, &bytes)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if out.iter().any(|(key, _, _)| *key == fingerprint) {
+            skipped += 1;
+        } else {
+            out.push((fingerprint, display_label(entry), node));
+        }
+    }
+    // An explicit empty node list means removals. A malformed/nonempty unusable refresh never erases last good data.
+    ensure!(raw.is_empty() || !out.is_empty(), "no_supported_nodes");
+    Ok((out, skipped))
+}
+
+pub fn import(profile: &Path, input: Import) -> Result<Value> {
+    let label = input.label.trim();
+    ensure!(
+        id_is_valid(&input.source_id) && public_label(label),
+        "invalid_public_source_identity"
+    );
+    let (entries, skipped) = read_local_adapter(Path::new(&input.source))?;
+    let _lock = lock_settings(profile)?;
+    let mut store = read(profile)?.unwrap_or_default();
+    let former = store.sources.get(&input.source_id);
+    ensure!(
+        former.is_some() || store.sources.len() < 32,
+        "too_many_sources"
+    );
+    let mut nodes = Vec::new();
+    for (fingerprint, label, config) in entries {
+        let id = match former
+            .and_then(|s| s.nodes.iter().find(|n| n.fingerprint == fingerprint))
+            .map(|n| n.id.clone())
+        {
+            Some(id) => id,
+            None => match store
+                .selection
+                .as_ref()
+                .filter(|s| s.source_id == input.source_id && s.fingerprint == fingerprint)
+            {
+                Some(s) => s.node_id.clone(),
+                None => new_id()?,
+            },
+        };
+        nodes.push(Node {
+            id,
+            label,
+            fingerprint,
+            config,
+        });
+    }
+    let allowance = store
+        .sources
+        .remove(&input.source_id)
+        .and_then(|s| s.allowance);
+    store.sources.insert(
+        input.source_id,
+        Source {
+            label: label.into(),
+            nodes,
+            allowance,
+        },
+    );
+    save(profile, &store)?;
+    let mut result = inventory(&store);
+    result["skipped"] = json!(skipped);
+    Ok(result)
+}
+
+/// A configured multi-source store is authoritative. Never silently return to ordinal/legacy routing.
+pub fn effective_node(profile: &Path) -> Result<Option<serde_yaml_ng::Value>> {
+    let Some(store) = read(profile)? else {
+        return Ok(None);
+    };
+    ensure!(store.selection.is_some(), "no_source_node_selected");
+    Ok(Some(
+        same_selection(&store)
+            .ok_or_else(|| anyhow::anyhow!("selected_source_node_missing"))?
+            .config
+            .clone(),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowanceInput {
+    source_id: String,
+    metadata_file: String,
+}
+
+pub fn import_allowance(profile: &Path, input: AllowanceInput) -> Result<Value> {
+    ensure!(
+        id_is_valid(&input.source_id),
+        "invalid_public_source_identity"
+    );
+    // Confirm the source already exists before opening any user-selected file.
+    ensure!(
+        read(profile)?.is_some_and(|s| s.sources.contains_key(&input.source_id)),
+        "source_not_found"
+    );
+    let report = crate::allowance::read(Path::new(&input.metadata_file))?;
+    let _lock = lock_settings(profile)?;
+    let mut store = read(profile)?.ok_or_else(|| anyhow::anyhow!("source_not_found"))?;
+    let source = store
+        .sources
+        .get_mut(&input.source_id)
+        .ok_or_else(|| anyhow::anyhow!("source_not_found"))?;
+    source.allowance = Some(report);
+    save(profile, &store)?;
+    Ok(inventory(&store))
+}

@@ -1,5 +1,9 @@
+mod allowance;
+mod browser;
 mod config;
 mod desktop;
+mod diagnostics;
+mod sources;
 mod update;
 
 use anyhow::{Context, Result, ensure};
@@ -49,16 +53,31 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Print a PAC for one expressly configured browser profile, or explain a hostname decision.
+    Browser {
+        #[command(subcommand)]
+        action: BrowserCmd,
+    },
     /// Run a loopback listener. Machine-wide process selection is Windows-only and opt-in.
     Run {
         #[arg(long)]
         tun: bool,
+        #[arg(long, conflicts_with = "tun")]
+        browser_profile: Option<String>,
+        /// Enable authenticated diagnostics on this Relay-owned loopback instance.
+        #[arg(long, conflicts_with = "tun")]
+        diagnostics: bool,
     },
     /// Run a child process with proxy environment variables; leave the rest of the computer alone.
     Exec {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+}
+#[derive(Subcommand)]
+enum BrowserCmd {
+    Pac { profile: String },
+    Trace { profile: String, hostname: String },
 }
 fn main() {
     let args = Args::parse();
@@ -97,8 +116,29 @@ fn execute(args: Args) -> Result<()> {
     }
     let file = std::fs::read_to_string(&config_path)
         .context("未读取到 relay.toml；先运行 relay-rs init")?;
-    let settings: Settings = toml::from_str(&file)
+    let mut settings: Settings = toml::from_str(&file)
         .map_err(|_| anyhow::anyhow!("relay.toml 无法解析，请检查键名、引号和数组"))?;
+    if let Cmd::Browser { action } = &args.cmd {
+        let (profile, hostname) = match action {
+            BrowserCmd::Pac { profile } => (profile, None),
+            BrowserCmd::Trace { profile, hostname } => (profile, Some(hostname)),
+        };
+        let policy = settings.browser_profiles.get(profile).context("unknown browser profile")?;
+        if let Some(hostname) = hostname {
+            let mut trace = policy.trace(profile, hostname, settings.select_node)?;
+            if trace["exit"] == "selected_node" {
+                if let Some(preference) = sources::preference(&config_path)? {
+                    let fields = trace.as_object_mut().expect("browser trace is an object");
+                    fields.remove("node_ordinal");
+                    fields.insert("source_preference".into(), preference);
+                }
+            }
+            println!("{trace}");
+        } else {
+            print!("{}", policy.pac(settings.port)?);
+        }
+        return Ok(());
+    }
     let socket = SocketAddrV4::new(Ipv4Addr::LOCALHOST, settings.port);
     if let Cmd::Status { json } = args.cmd {
         let reachable =
@@ -144,18 +184,30 @@ fn execute(args: Args) -> Result<()> {
                 .unwrap_or(1),
         );
     }
-    let (tun, check, json) = match args.cmd {
-        Cmd::Check { tun, json } => (tun, true, json),
-        Cmd::Run { tun } => (tun, false, false),
+    let (tun, check, json, profile, observe) = match args.cmd {
+        Cmd::Check { tun, json } => (tun, true, json, None, false),
+        Cmd::Run { tun, browser_profile, diagnostics } => (tun, false, false, browser_profile, diagnostics),
         _ => unreachable!(),
     };
     ensure!(!tun || check || cfg!(windows), "TUN 运行只在 Windows 开放");
     if !check {
         drop(TcpListener::bind(socket).context("监听端口已占用，请更换 relay.toml 的 port")?);
     }
-    let (nodes, skipped) = config::load_nodes(&settings)?;
+    let (nodes, skipped) = match sources::effective_node(&config_path)? {
+        Some(node) => {
+            settings.select_node = 1;
+            (vec![node], 0)
+        }
+        None => config::load_nodes(&settings)?,
+    };
     let len = nodes.len();
-    let yaml = config::generate(&settings, nodes, tun)?;
+    let profile = profile.as_deref().map(|name| settings.browser_profiles.get(name)
+        .context("unknown browser profile")).transpose()?;
+    let mut yaml = match profile {
+        Some(profile) => config::generate_for_browser(&settings, nodes, tun, Some(profile))?,
+        None => config::generate(&settings, nodes, tun)?,
+    };
+    let diagnostics = observe.then(|| diagnostics::Session::prepare(&config_path, &mut yaml)).transpose()?;
     let dir = tempfile::Builder::new().prefix("relay-rs-").tempdir()?;
     let cfg = dir.path().join("relay-generated.yaml");
     std::fs::write(&cfg, yaml)?;
@@ -194,6 +246,9 @@ fn execute(args: Args) -> Result<()> {
     let stopping = Arc::new(AtomicBool::new(false));
     let signal = stopping.clone();
     ctrlc::set_handler(move || signal.store(true, Ordering::SeqCst))?;
+    if diagnostics.is_some() {
+        core.stdout(Stdio::null()).stderr(Stdio::null());
+    }
     let mut child = core.spawn().context("无法启动 Mihomo")?;
     let start = Instant::now();
     while TcpStream::connect_timeout(&socket.into(), Duration::from_millis(100)).is_err() {
@@ -206,6 +261,13 @@ fn execute(args: Args) -> Result<()> {
             anyhow::bail!("监听未能启动");
         }
         thread::sleep(Duration::from_millis(80));
+    }
+    if let Some(session) = &diagnostics {
+        if let Err(err) = session.publish_when_ready() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
     }
     println!("代理监听 http://{socket}；Ctrl+C 停止。");
     let mut stop_at = None;

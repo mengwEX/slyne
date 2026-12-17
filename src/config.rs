@@ -80,6 +80,7 @@ pub struct Settings {
     pub direct_domains: Vec<String>,
     pub proxy_domains: Vec<String>,
     pub foreign_geosite: bool,
+    pub browser_profiles: std::collections::BTreeMap<String, crate::browser::Profile>,
     pub manual: Vec<Value>,
 }
 
@@ -97,6 +98,7 @@ impl Default for Settings {
             direct_domains: Vec::new(),
             proxy_domains: Vec::new(),
             foreign_geosite: false,
+            browser_profiles: Default::default(),
             manual: Vec::new(),
         }
     }
@@ -342,7 +344,7 @@ pub fn rules(s: &Settings, tun: bool) -> Result<Vec<String>> {
     out.push("MATCH,DIRECT".into());
     Ok(out)
 }
-fn valid_domain(d: &str) -> bool {
+pub(crate) fn valid_domain(d: &str) -> bool {
     d.len() <= 253
         && d.split('.').all(|p| {
             !p.is_empty()
@@ -352,7 +354,11 @@ fn valid_domain(d: &str) -> bool {
                 && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
         })
 }
-pub fn generate(s: &Settings, mut nodes: Vec<Value>, tun: bool) -> Result<String> {
+pub fn generate(s: &Settings, nodes: Vec<Value>, tun: bool) -> Result<String> {
+    generate_for_browser(s, nodes, tun, None)
+}
+pub fn generate_for_browser(s: &Settings, mut nodes: Vec<Value>, tun: bool, profile: Option<&crate::browser::Profile>) -> Result<String> {
+    ensure!(!tun || profile.is_none(), "browser profiles cannot run in TUN mode");
     ensure!(s.port >= 1024, "端口必须在 1024 到 65535 之间");
     ensure!(
         (1..=nodes.len()).contains(&s.select_node),
@@ -389,7 +395,8 @@ pub fn generate(s: &Settings, mut nodes: Vec<Value>, tun: bool) -> Result<String
     set(
         &mut cfg,
         "rules",
-        Value::Sequence(rules(s, tun)?.into_iter().map(Value::from).collect()),
+        Value::Sequence(match profile { Some(p) => p.engine_rules()?, None => rules(s, tun)? }
+            .into_iter().map(Value::from).collect()),
     );
     if tun {
         set(
