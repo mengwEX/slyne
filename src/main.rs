@@ -1,0 +1,156 @@
+mod config;
+
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, Subcommand};
+use config::Settings;
+use std::{
+    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "A direct-by-default split proxy for development tools"
+)]
+struct Args {
+    #[arg(long, default_value = "relay.toml")]
+    config: PathBuf,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+#[derive(Subcommand)]
+enum Cmd {
+    /// Validate the subscription, compiled rules, and Mihomo configuration without changing networking.
+    Check {
+        #[arg(long)]
+        tun: bool,
+    },
+    /// Run a loopback listener. Machine-wide process selection is Windows-only and opt-in.
+    Run {
+        #[arg(long)]
+        tun: bool,
+    },
+    /// Run a child process with HTTP(S)_PROXY; leave the rest of the computer alone.
+    Exec {
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+}
+fn main() {
+    if let Err(e) = execute(Args::parse()) {
+        eprintln!("{e:#}");
+        std::process::exit(1);
+    }
+}
+fn execute(args: Args) -> Result<()> {
+    let file = std::fs::read_to_string(&args.config)
+        .context("未读取到 relay.toml；先复制 relay.example.toml")?;
+    let settings: Settings = toml::from_str(&file)
+        .map_err(|_| anyhow::anyhow!("relay.toml 无法解析，请检查键名、引号和数组"))?;
+    let socket = SocketAddrV4::new(Ipv4Addr::LOCALHOST, settings.port);
+    if let Cmd::Exec { command } = args.cmd {
+        TcpStream::connect_timeout(&socket.into(), Duration::from_secs(1))
+            .context("本地代理没启动，请先运行 relay-rs run")?;
+        let proxy = format!("http://{socket}");
+        let mut child = Command::new(&command[0]);
+        child
+            .args(&command[1..])
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy");
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            child.env(key, &proxy);
+        }
+        for key in ["NO_PROXY", "no_proxy"] {
+            child.env(key, "localhost,127.0.0.1,::1");
+        }
+        std::process::exit(
+            child
+                .status()
+                .context("无法启动指定程序")?
+                .code()
+                .unwrap_or(1),
+        );
+    }
+    let (tun, check) = match args.cmd {
+        Cmd::Check { tun } => (tun, true),
+        Cmd::Run { tun } => (tun, false),
+        _ => unreachable!(),
+    };
+    ensure!(!tun || check || cfg!(windows), "TUN 运行只在 Windows 开放");
+    if !check {
+        drop(TcpListener::bind(socket).context("监听端口已占用，请更换 relay.toml 的 port")?);
+    }
+    let (nodes, skipped) = config::load_nodes(&settings)?;
+    let len = nodes.len();
+    let yaml = config::generate(&settings, nodes, tun)?;
+    let dir = tempfile::Builder::new().prefix("relay-rs-").tempdir()?;
+    let cfg = dir.path().join("relay-generated.yaml");
+    std::fs::write(&cfg, yaml)?;
+    let mut core = Command::new(&settings.core);
+    core.arg("-d").arg(dir.path()).arg("-f").arg(&cfg);
+    let mut validator = Command::new(&settings.core);
+    let status = validator
+        .arg("-d")
+        .arg(dir.path())
+        .arg("-f")
+        .arg(&cfg)
+        .arg("-t")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .context("无法运行 Mihomo；请在 relay.toml 配置可信的 core 路径")?;
+    ensure!(
+        status.success(),
+        "Mihomo 拒绝生成的配置。检查内核版本、节点协议和可选地域规则数据；为保护节点凭据，未打印内核日志。"
+    );
+    println!("配置通过：{len} 个节点，跳过 {skipped} 个不支持的项；未知流量直连。");
+    if check {
+        return Ok(());
+    }
+    if tun {
+        eprintln!("TUN 已显式选择：会接管系统流量并按规则分流。请勿与 Clash TUN 同时运行。");
+    }
+    let stopping = Arc::new(AtomicBool::new(false));
+    let signal = stopping.clone();
+    ctrlc::set_handler(move || signal.store(true, Ordering::SeqCst))?;
+    let mut child = core.spawn().context("无法启动 Mihomo")?;
+    let start = Instant::now();
+    while TcpStream::connect_timeout(&socket.into(), Duration::from_millis(100)).is_err() {
+        if child.try_wait()?.is_some() {
+            anyhow::bail!("Mihomo 启动后退出");
+        }
+        if start.elapsed() > Duration::from_secs(15) || stopping.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("监听未能启动");
+        }
+        thread::sleep(Duration::from_millis(80));
+    }
+    println!("代理监听 http://{socket}；Ctrl+C 停止。");
+    let mut stop_at = None;
+    loop {
+        if let Some(state) = child.try_wait()? {
+            ensure!(
+                state.success() || stopping.load(Ordering::SeqCst),
+                "Mihomo 意外退出"
+            );
+            return Ok(());
+        }
+        if stopping.load(Ordering::SeqCst)
+            && stop_at.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(5)
+        {
+            child.kill()?;
+            let _ = child.wait();
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+}
