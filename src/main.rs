@@ -1,3 +1,4 @@
+mod allowance;
 mod config;
 mod desktop;
 mod sources;

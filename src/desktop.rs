@@ -27,6 +27,8 @@ pub enum Action {
     SourceImport,
     /// Choose an exit. stdin: {source_id,node_id}.
     NodeSelect,
+    /// Import an optional local provider metadata export. stdin: {source_id,metadata_file}.
+    SourceAllowance,
 }
 
 #[derive(Deserialize)]
@@ -176,6 +178,7 @@ fn run(action: Action, path: &Path) -> Result<Value> {
             select(path, input)?;
             Ok(json!({"schema":1,"ok":true,"applied_live":false}))
         }
+        Action::SourceAllowance => crate::sources::import_allowance(path, read_input()?),
         Action::Sources => crate::sources::list(path),
         Action::SourceImport => crate::sources::import(path, read_input()?),
         Action::NodeSelect => crate::sources::select(path, read_input()?),
