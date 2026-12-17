@@ -2,7 +2,7 @@
   <Package Name="Slyne Preview" Manufacturer="Meng Wang"
            Version="$(var.Version)" UpgradeCode="c68b50af-07d5-4cc9-938f-372def61e483"
            Scope="perUser">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Slyne Preview is already installed." />
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of Slyne Preview is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="RelayMark.ico" SourceFile="$(var.Icon)" />
     <Property Id="ARPPRODUCTICON" Value="RelayMark.ico" />
