@@ -12,7 +12,7 @@ The native window keeps source maintenance separate from choosing an exit. A sav
 
 The standard decorated 1024×680 window follows system light/dark appearance and the first supported system language (English or Simplified Chinese, not a forced mapping for Traditional Chinese). Keyboard focus and text labels accompany navigation icons. Compact widths use an icon rail with help text. Source and node names are data, never translated. `Slyne` is the display name; this commit does **not** rename the companion binaries, profile storage, MSI upgrade identity, desktop file ID or release channel. The Linux desktop package homepage uses the renamed private repository. No installer or signed release is produced here.
 
-The existing desktop selector still saves the preference. The opt-in [CLI live-switch workflow](live-node-selection.md) separately verifies and switches a running Relay-owned selector without restarting existing TCP connections.
+[Nodes also checks an opted-in running local listener](live-node-selection.md#desktop-workflow). **Save** sets the next-launch preference; **Use now** explicitly switches new TCP connections after the current listener confirms it. The overview shortcut remains a saved-exit chooser; provider plans and listener activity have their own pages.
 
 ## Repeat the native checks
 

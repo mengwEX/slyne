@@ -17,6 +17,12 @@ On a timeout after a possible change, `live_node_switch_unconfirmed` means read 
 
 New TCP dials after confirmation select the new route. Already established streams are not cut or moved by the switch. In-flight dials may have already chosen an earlier route. This is scoped to the Relay-owned local listener and the tested TCP paths; it is not a claim about remapping already-open browser sockets, UDP, transparent Windows routing, or game latency. See [Mihomo's selector API](https://wiki.metacubex.one/en/api/#proxiesproxies_name) and [its dial-time selector in v1.19.35](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/adapter/outboundgroup/selector.go).
 
+## Desktop workflow
+
+Open **Nodes** from the saved-exit shortcut or sidebar. The running-exit strip reads the most recently verified local listener; **Check** rereads it. **Save** stays a next-launch preference. **Use now** is shown for a different node only when it belongs to a verified, opted-in running session. The current running row is labelled separately. The desktop never starts this mode on your behalf: enable it in the foreground CLI as described above.
+
+Switching is not confirmed just because a button was pressed. The window reads the selector again after an explicit apply and only confirms it if the same session reports the requested node. If another client changed the current node, the process restarted, or the response was uncertain, it shows the new readback (when available), asks you to review it, and never retries the switch on its own.
+
 ## Offline acceptance
 
 Use the built companion, independently verified Mihomo and a disposable loopback-only Linux namespace. No provider subscription or real upstream is needed:
@@ -37,4 +43,15 @@ unshare --user --map-root-user --net --pid --fork --kill-child --mount --propaga
 
 The test imports two same-label nodes from distinct sources, chooses by ID, saves without changing the live route, switches a real SOCKS gateway for new TCP, and holds existing routes open. It exercises a rejected target, a stale prior choice, a refused live exit, a source replacement, and a stale session after restart. It measures direct and each SOCKS fixture independently. The selected domain is also reachable on the direct fixture, so a silent direct fallback would be observable rather than merely failing DNS.
 
-The fake hostname mapping is visible only inside the disposable private mount namespace; the real `/etc/hosts` is not edited. Verified in an ordinary-user Linux WSL2 namespace on the target Windows computer using Mihomo 1.19.35 and a locked offline CLI build. The desktop button and installed releases were not changed; use the explicit CLI actions above on this development version.
+The fake hostname mapping is visible only inside the disposable private mount namespace; the real `/etc/hosts` is not edited. Verified in an ordinary-user Linux WSL2 namespace on the target Windows computer using Mihomo 1.19.35 and a locked offline CLI build. The installed releases were not changed by this work.
+
+### Native desktop replay
+
+Also build `desktop/Cargo.toml` with `--features preview` and run `tests/desktop_live_nodes.py` inside the **same** private namespaces, with the pinned CLI, GUI and engine. Substitute the following for the Python command in the example above (passing absolute paths):
+
+```sh
+python3 tests/desktop_live_nodes.py --gui /path/to/relay-rs-desktop \
+  --cli /path/to/relay-rs --engine /path/to/mihomo --fixture tests/live_node_selection.py
+```
+
+This plays the real Rune input callbacks against the adjacent real companion. It checks duplicate labels with different source IDs, verifies that saving does not switch a real route, explicitly applies a runtime exit, and confirms new and held TCP paths independently. A competing real CLI change produces a stale-choice warning instead of a successful apply claim. With the local listener stopped, the running action disappears but the saved preference remains. These are isolated headless-native renderer and local engine tests, not a newly installed desktop, a real provider, or transparent Windows routing. The preview input driver is for development only.

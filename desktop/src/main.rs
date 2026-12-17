@@ -5,6 +5,7 @@ mod allowance;
 mod brand;
 mod cli;
 mod icons;
+mod live_selection;
 mod locale;
 mod telemetry;
 mod ui;
@@ -64,6 +65,9 @@ struct State {
     status: Option<Reply>,
     sources: Option<Vec<Source>>,
     source_selection: Option<NodeSelection>,
+    live_selection: live_selection::Status,
+    live_note: &'static str,
+    live_check_queued: bool,
     source_focus: Option<String>,
     source_form: bool,
     provider: ui::provider_flow::Model,
@@ -106,6 +110,9 @@ impl Default for State {
             status: None,
             sources: None,
             source_selection: None,
+            live_selection: Default::default(),
+            live_note: "",
+            live_check_queued: false,
             source_focus: None,
             source_form: false,
             provider: Default::default(),
@@ -151,6 +158,9 @@ impl State {
 
     fn refresh(&mut self) {
         self.dispatch(Job::Refresh, Call::plain("status"));
+        if self.screen == Screen::Nodes {
+            self.refresh_running_exit();
+        }
         self.poll_telemetry();
     }
 
@@ -163,6 +173,12 @@ impl State {
             ui::provider_flow::clear_input(self);
             self.message = "";
             self.poll_telemetry();
+            if to == Screen::Nodes {
+                self.refresh_running_exit();
+            } else {
+                self.live_selection = live_selection::Status::NotChecked;
+                self.live_check_queued = false;
+            }
         }
     }
 
@@ -190,7 +206,12 @@ impl State {
         self.foreground = visible;
         if visible {
             self.poll_telemetry();
+            if self.screen == Screen::Nodes {
+                self.refresh_running_exit();
+            }
         } else {
+            self.live_selection = live_selection::Status::NotChecked;
+            self.live_check_queued = false;
             ui::provider_flow::clear_input(self);
             self.traffic = None;
             self.history.clear();
@@ -402,6 +423,57 @@ impl State {
         );
     }
 
+    fn refresh_running_exit(&mut self) {
+        if self.screen != Screen::Nodes || !self.foreground || self.pending_quit {
+            return;
+        }
+        if self.busy {
+            self.live_check_queued = true;
+            return;
+        }
+        self.dispatch_live(live_selection::Work::Check);
+    }
+
+    fn use_running_exit(&mut self, action: live_selection::Apply) {
+        if self.screen != Screen::Nodes || !self.foreground || !self.ready() || self.pending_quit {
+            return;
+        }
+        if self.live_selection.apply(&action.target).as_ref() != Some(&action) {
+            self.live_note = "Running selection changed. Review it before trying again.";
+            return;
+        }
+        self.dispatch_live(live_selection::Work::Apply(action));
+    }
+
+    fn dispatch_live(&mut self, work: live_selection::Work) {
+        if self.busy {
+            return;
+        }
+        let (Some(app), Some(cli)) = (self.app.clone(), self.cli.clone()) else {
+            self.live_selection = live_selection::Status::Unavailable;
+            return;
+        };
+        self.busy = true;
+        self.live_check_queued = false;
+        self.live_note = "";
+        self.live_selection = work.pending();
+        thread::spawn(move || {
+            let reply = work.run(&cli);
+            app.update(move |s, _| {
+                s.busy = false;
+                if s.pending_quit {
+                    s.dispatch(Job::Quit, Call::plain("stop"));
+                } else if s.foreground && s.screen == Screen::Nodes {
+                    s.live_selection = reply.status;
+                    s.live_note = reply.note;
+                    if s.live_check_queued {
+                        s.refresh_running_exit();
+                    }
+                }
+            });
+        });
+    }
+
     fn select_node(&mut self, source_id: &str, node_id: &str) {
         match Call::json(
             "node-select",
@@ -551,6 +623,8 @@ impl State {
             }
         } else if self.pending_quit {
             self.dispatch(Job::Quit, Call::plain("stop"));
+        } else if self.live_check_queued {
+            self.refresh_running_exit();
         }
     }
 

@@ -121,6 +121,24 @@ impl Cli {
     }
 
     fn call_with_timeout(&self, call: Call, timeout: Duration) -> Result<Reply, &'static str> {
+        let (reply, succeeded): (Reply, bool) = self.exchange(call, timeout)?;
+        if !succeeded && reply.ok {
+            return Err("The Slyne companion exited unexpectedly.");
+        }
+        Ok(reply)
+    }
+
+    pub fn live_call(&self, call: Call) -> Result<crate::live_selection::Wire, &'static str> {
+        let (reply, succeeded): (crate::live_selection::Wire, bool) =
+            self.exchange(call, Duration::from_secs(7))?;
+        if !succeeded && reply.ok {
+            return Err("The Slyne companion exited unexpectedly.");
+        }
+        Ok(reply)
+    }
+
+    fn exchange<T: serde::de::DeserializeOwned>(&self, call: Call, timeout: Duration)
+        -> Result<(T, bool), &'static str> {
         if !self.binary.is_file() {
             return Err("The Slyne command-line companion is missing. Reinstall Slyne.");
         }
@@ -201,12 +219,9 @@ impl Cli {
         if bytes.len() as u64 > OUTPUT_LIMIT {
             return Err("The Slyne companion returned too much data.");
         }
-        let reply: Reply = serde_json::from_slice(&bytes)
+        let reply = serde_json::from_slice(&bytes)
             .map_err(|_| "Invalid response from the Slyne companion. Update both together.")?;
-        if !exit.is_some_and(|status| status.success()) && reply.ok {
-            return Err("The Slyne companion exited unexpectedly.");
-        }
-        Ok(reply)
+        Ok((reply, exit.is_some_and(|status| status.success())))
     }
 }
 

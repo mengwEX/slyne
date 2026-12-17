@@ -72,7 +72,7 @@ pub(super) fn context(s: &State, t: Tone) -> El {
         .child(glyph(Icon::Split, 16., t.muted))
         .child(copy(t, state, SMALL, t.muted))
         .child(el().grow(1.))
-        .child(copy(t, "Preferred exit", SMALL, t.muted))
+        .child(copy(t, "Saved exit", SMALL, t.muted))
         .child(
             row()
                 .key("global-exit")
@@ -351,6 +351,46 @@ pub(super) fn source_workspace(s: &State, t: Tone, sources: &[Source], compact: 
     }
     out
 }
+fn running_exit(s: &State, t: Tone) -> El {
+    use crate::live_selection::Status;
+    let (detail, active) = match &s.live_selection {
+        Status::Active(v) => {
+            let selected = s.sources.as_ref().and_then(|sources| {
+                let source = sources.iter().find(|a| a.id == v.current.source_id)?;
+                let node = source.nodes.iter().find(|n| n.id == v.current.node_id)?;
+                Some(format!("{} · {}", display_label(&node.label, 34), display_label(&source.label, 26)))
+            });
+            (selected.unwrap_or_else(|| t.lang.text("Previously loaded node").into()), true)
+        }
+        Status::Checking => (t.lang.text("Checking live selector").into(), false),
+        Status::Applying => (t.lang.text("Confirming selected exit").into(), false),
+        Status::Stopped => (t.lang.text("Local listener stopped").into(), false),
+        Status::NotEnabled => (t.lang.text("Live switching is off").into(), false),
+        Status::Unavailable => (t.lang.text("Live controls unavailable").into(), false),
+        Status::NotChecked | Status::Unverified => (t.lang.text("Running exit not verified").into(), false),
+    };
+    let information = if !s.live_note.is_empty() {
+        Some(s.live_note)
+    } else if matches!(&s.live_selection, Status::Active(snapshot) if snapshot.configured == Some(false)) {
+        Some("The running exit is no longer in its source.")
+    } else if matches!(&s.live_selection, Status::Active(snapshot) if snapshot.configured.is_none()) {
+        Some("Could not check the current source list.")
+    } else { None };
+
+    let panel = col().key("running-exit").w_full().padding(9.).gap(4.).radius(5.)
+        .fill(t.layer).border(1., t.edge)
+        .child(row().w_full().gap(8.).center_y()
+            .child(glyph(Icon::Cable, 16., if active { t.accent } else { t.muted }))
+            .child(col().grow(1.).min_w(0.).gap(2.)
+                .child(copy(t, "Running exit · local listener", SMALL, t.muted))
+                .child(txt(detail, EMPH, t.ink).wrap()))
+            .child(button("check-running-exit", "Check", Some(Icon::Sync), t, s.ready(), false,
+                |s, _| s.refresh_running_exit())));
+    if let Some(information) = information {
+        panel.child(copy(t, information, SMALL, t.muted).wrap())
+    } else { panel }
+}
+
 pub(super) fn nodes(s: &State, t: Tone) -> El {
     let Some(sources) = &s.sources else {
         return page()
@@ -382,6 +422,7 @@ pub(super) fn nodes(s: &State, t: Tone) -> El {
             .child(copy(t, "Add a source to see its nodes.", BODY, t.muted))
             .child(new_source(s, t));
     }
+    out = out.child(running_exit(s, t));
     if let Some(notice) = source_notice(s, t) {
         out = out.child(txt(notice, EMPH, t.muted));
     }
@@ -498,13 +539,14 @@ pub(super) fn nodes(s: &State, t: Tone) -> El {
     }
     let query = s.node_search.text.trim().to_lowercase();
     let mut count = 0;
+    let live_columns = matches!(&s.live_selection, crate::live_selection::Status::Active(_));
     out = out.child(line(t)).child(
         row()
             .w_full()
             .gap(8.)
             .child(copy(t, "Node", SMALL, t.muted).grow(1.))
             .child(copy(t, "Source", SMALL, t.muted).grow(1.))
-            .child(el().w(90.)),
+            .child(el().w(if live_columns { 160. } else { 80. })),
     );
     for src in sources
         .iter()
@@ -522,6 +564,19 @@ pub(super) fn nodes(s: &State, t: Tone) -> El {
             let id = src.id.clone();
             let node = n.id.clone();
             let key = format!("node-{id}-{node}");
+            let target = crate::live_selection::Key { source_id: id.clone(), node_id: node.clone() };
+            let live = matches!(&s.live_selection,
+                crate::live_selection::Status::Active(snapshot) if snapshot.current == target);
+            let apply = s.live_selection.apply(&target);
+            let live_slot = match apply {
+                Some(action) => button(&format!("apply-{key}"), "Use now", Some(Icon::Arrow), t, s.ready(),
+                    false, move |s, _| s.use_running_exit(action.clone())),
+                None if live => row().gap(4.).center_y()
+                    .child(glyph(Icon::Cable, 13., t.accent))
+                    .child(copy(t, "Running", SMALL, t.accent)),
+                None => el(),
+            };
+
             out = out.child(
                 row()
                     .key(format!("row-{key}"))
@@ -551,15 +606,10 @@ pub(super) fn nodes(s: &State, t: Tone) -> El {
                             .grow(1.)
                             .min_w(0.),
                     )
-                    .child(button(
-                        &key,
-                        if picked { "Saved" } else { "Select" },
-                        None,
-                        t,
-                        s.ready() && !picked,
-                        false,
-                        move |s, _| s.select_node(&id, &node),
-                    )),
+                    .child(row().w(if live_columns { 160. } else { 80. }).gap(4.).center_y()
+                        .child(if live_columns { live_slot.grow(1.).min_w(0.) } else { el() })
+                        .child(button(&key, if picked { "Saved" } else { "Save" }, None, t,
+                            s.ready() && !picked, false, move |s, _| s.select_node(&id, &node)))),
             );
             count += 1;
         }
@@ -570,7 +620,8 @@ pub(super) fn nodes(s: &State, t: Tone) -> El {
     out.child(line(t)).child(
         copy(
             t,
-            "Saved preference; the running exit is not verified here.",
+            if live_columns { "Save for next launch. Use now changes only new connections." }
+                else { "Saved preference; the running exit is not verified here." },
             SMALL,
             t.muted,
         )
