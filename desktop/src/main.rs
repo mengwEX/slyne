@@ -444,11 +444,27 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 fn main() {
+    let packaged_preview = cfg!(target_os = "windows")
+        && option_env!("RELAY_DESKTOP_WINDOWS_PACKAGE_PREVIEW").is_some();
+    let (app_id, app_name) = if packaged_preview {
+        ("io.relayrs.desktop.preview", "Relay RS Preview")
+    } else {
+        ("io.relayrs.desktop", "Relay RS")
+    };
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let config = args
         .windows(2)
         .find(|p| p[0] == "--config")
-        .map(|p| PathBuf::from(&p[1]));
+        .map(|p| PathBuf::from(&p[1]))
+        .or_else(|| {
+            if packaged_preview {
+                let data = std::env::var_os("LOCALAPPDATA")
+                    .unwrap_or_else(|| std::env::temp_dir().into_os_string());
+                Some(PathBuf::from(data).join("RelayRSPreview").join("relay.toml"))
+            } else {
+                None
+            }
+        });
     let headless = cfg!(feature = "preview")
         && args.iter().any(|a| {
             matches!(
@@ -456,7 +472,7 @@ fn main() {
                 Some("--snap" | "--tree" | "--script" | "--list-scenes")
             )
         });
-    if !headless && !rune::single_instance("io.relayrs.desktop") {
+    if !headless && !rune::single_instance(app_id) {
         return;
     }
     let app = App::new(AppSpec::<State> {
@@ -478,7 +494,7 @@ fn main() {
         } else {
             &[]
         },
-        ..AppSpec::new("Relay RS", (560.0, 550.0), State::default, view)
+        ..AppSpec::new(app_name, (560.0, 550.0), State::default, view)
     })
     .on_close_request(|s, tx| {
         if s.tray_ready {
@@ -501,8 +517,8 @@ fn main() {
     let handle = app.handle();
     let tray_handle = handle.clone();
     let tray = Tray::new(
-        TraySpec::new("io.relayrs.desktop", "Relay RS", relay_icon())
-            .tooltip("Relay RS")
+        TraySpec::new(app_id, app_name, relay_icon())
+            .tooltip(app_name)
             .menu(vec![
                 TrayItem::action("open", "Open Relay RS"),
                 TrayItem::Separator,

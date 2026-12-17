@@ -1,30 +1,28 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Relay RS" Manufacturer="Meng Wang"
-           Version="$(var.Version)" UpgradeCode="baa7ba5b-8e28-4f8b-89e4-cc9293212f0f"
+  <Package Name="Relay RS Preview" Manufacturer="Meng Wang"
+           Version="$(var.Version)" UpgradeCode="c68b50af-07d5-4cc9-938f-372def61e483"
            Scope="perUser">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Relay RS is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="INSTALLFOLDER" Name="Relay RS">
-        <Component Id="RelayCommand" Guid="b228f6dd-c9e9-4316-873f-9bb9e2ce54e1">
+      <Directory Id="INSTALLFOLDER" Name="Relay RS Preview">
+        <Component Id="RelayCommand" Guid="e53939a5-c33b-44b7-b503-7d39fed8856a">
           <File Id="RelayExe" Source="$(var.Cli)" />
-          <RegistryValue Root="HKCU" Key="Software\RelayRS" Name="InstallFolder"
+          <RegistryValue Root="HKCU" Key="Software\RelayRSPreview" Name="InstallFolder"
                          Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
-          <Environment Id="RelayPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last"
-                       Action="set" System="no" Permanent="no" />
           <RemoveFolder Id="RemoveRelayDir" On="uninstall" />
         </Component>
-        <Component Id="RelayWindow" Guid="9954821d-99eb-4cb4-a6b6-76805519794e">
+        <Component Id="RelayWindow" Guid="632db4a8-ea88-40d3-8790-2975c2bd1507">
           <File Id="DesktopExe" Source="$(var.Desktop)" KeyPath="yes" />
         </Component>
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="RelayStartMenu" Name="Relay RS">
-        <Component Id="DesktopShortcut" Guid="a4e8bf13-04f3-4cc6-b833-596295fd136e">
-          <Shortcut Id="RelayShortcut" Name="Relay RS" Target="[#DesktopExe]" WorkingDirectory="INSTALLFOLDER" />
+      <Directory Id="RelayStartMenu" Name="Relay RS Preview">
+        <Component Id="DesktopShortcut" Guid="bf4342da-35eb-4397-a5b8-20a58934d84c">
+          <Shortcut Id="RelayShortcut" Name="Relay RS Preview" Target="[#DesktopExe]" WorkingDirectory="INSTALLFOLDER" />
           <RemoveFolder Id="RemoveRelayMenu" On="uninstall" />
-          <RegistryValue Root="HKCU" Key="Software\RelayRS" Name="DesktopShortcut"
+          <RegistryValue Root="HKCU" Key="Software\RelayRSPreview" Name="DesktopShortcut"
                          Type="integer" Value="1" KeyPath="yes" />
         </Component>
       </Directory>

@@ -26,6 +26,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $version = '0.2.0'
           cargo +stable build --release --locked --target x86_64-pc-windows-msvc
+          $env:RELAY_DESKTOP_WINDOWS_PACKAGE_PREVIEW = '1'
           cargo +stable build --manifest-path desktop/Cargo.toml --release --locked --target x86_64-pc-windows-msvc
           dotnet tool install --tool-path .wix wix --version 5.0.2
           New-Item -ItemType Directory -Force dist | Out-Null
@@ -33,11 +34,20 @@ jobs:
           $desktop = (Resolve-Path desktop/target/x86_64-pc-windows-msvc/release/relay-rs-desktop.exe).Path
           $msi = Join-Path $PWD "dist/relay-rs-$version-windows-x64-desktop-preview.msi"
           & ./.wix/wix.exe build -arch x64 -d "Version=$version" -d "Cli=$cli" -d "Desktop=$desktop" -o $msi packaging/relay-desktop.wxs
-          $install = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn /norestart /l*v desktop-install.log' -f $msi) -PassThru -Wait
+          $legacy = Join-Path $env:RUNNER_TEMP 'relay-cli-side-by-side-fixture.msi'
+          & ./.wix/wix.exe build -arch x64 -d "Version=0.1.1" -d "Payload=$cli" -o $legacy packaging/relay.wxs
+          $legacyInstall = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn /norestart' -f $legacy) -WindowStyle Hidden -PassThru -Wait
+          if ($legacyInstall.ExitCode -ne 0) { throw "Legacy fixture install exit $($legacyInstall.ExitCode)" }
+          $legacyExe = Join-Path $env:LOCALAPPDATA 'Relay RS\relay-rs.exe'
+          $legacyHash = (Get-FileHash $legacyExe).Hash
+          $legacyMarker = Get-ItemPropertyValue HKCU:\Software\RelayRS -Name InstallFolder
+          $legacyPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $install = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn /norestart /l*v desktop-install.log' -f $msi) -WindowStyle Hidden -PassThru -Wait
           if ($install.ExitCode -ne 0) { Get-Content desktop-install.log -Tail 65; throw "Install exit $($install.ExitCode)" }
-          $folder = Join-Path $env:LOCALAPPDATA 'Relay RS'
-          $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Relay RS\Relay RS.lnk'
+          $folder = Join-Path $env:LOCALAPPDATA 'Relay RS Preview'
+          $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Relay RS Preview\Relay RS Preview.lnk'
           try {
+            if ((Get-FileHash $legacyExe).Hash -ne $legacyHash -or (Get-ItemPropertyValue HKCU:\Software\RelayRS -Name InstallFolder) -ne $legacyMarker -or [Environment]::GetEnvironmentVariable('Path', 'User') -ne $legacyPath) { throw 'Preview modified the existing CLI install or PATH' }
             if (!(Test-Path $shortcut)) { throw 'Missing Start Menu shortcut' }
             $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
             if ($target -ne (Join-Path $folder 'relay-rs-desktop.exe') -or !(Test-Path $target)) { throw 'Incorrect desktop shortcut target' }
@@ -45,8 +55,11 @@ jobs:
             $status = (& $cli --config desktop-empty.toml desktop status | ConvertFrom-Json)
             if (-not $status.ok -or $status.running) { throw 'Installed CLI status failed' }
           } finally {
-            $remove = Start-Process msiexec.exe -ArgumentList ('/x "{0}" /qn /norestart' -f $msi) -PassThru -Wait
-            if ($remove.ExitCode -ne 0 -or (Test-Path $shortcut)) { throw 'Uninstall failed' }
+            $remove = Start-Process msiexec.exe -ArgumentList ('/x "{0}" /qn /norestart' -f $msi) -WindowStyle Hidden -PassThru -Wait
+            if ($remove.ExitCode -ne 0 -or (Test-Path $shortcut) -or (Test-Path (Join-Path $folder 'relay-rs-desktop.exe'))) { throw 'Uninstall failed' }
+            if ((Get-FileHash $legacyExe).Hash -ne $legacyHash -or (Get-ItemPropertyValue HKCU:\Software\RelayRS -Name InstallFolder) -ne $legacyMarker -or [Environment]::GetEnvironmentVariable('Path', 'User') -ne $legacyPath) { throw 'Preview uninstall modified the existing CLI install or PATH' }
+            $legacyRemove = Start-Process msiexec.exe -ArgumentList ('/x "{0}" /qn /norestart' -f $legacy) -WindowStyle Hidden -PassThru -Wait
+            if ($legacyRemove.ExitCode -ne 0 -or (Test-Path $legacyExe)) { throw 'Legacy fixture cleanup failed' }
           }
       - name: macOS universal desktop PKG
         if: runner.os == 'macOS'
