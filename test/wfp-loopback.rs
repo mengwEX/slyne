@@ -17,6 +17,7 @@ const LIMIT: Duration = Duration::from_secs(5);
 const ORIGINAL_IP: [u8; 4] = [192, 0, 2, 80]; // Documentation range, never contacted.
 const NORMAL: u16 = 443;
 const REFUSE: u16 = 444;
+const STALL: u16 = 445;
 
 fn tune(stream: &TcpStream) -> io::Result<()> {
     stream.set_read_timeout(Some(LIMIT))?;
@@ -108,14 +109,22 @@ fn echo(mut stream: TcpStream, marker: u8) -> io::Result<()> {
     }
 }
 
-fn mock_socks(mut stream: TcpStream) -> io::Result<()> {
+fn mock_socks(stream: TcpStream) -> io::Result<()> {
+    mock_socks_with(stream, |_| Ok(()))
+}
+
+fn mock_socks_with(
+    mut stream: TcpStream,
+    before_reply: impl FnOnce(u16) -> io::Result<()>,
+) -> io::Result<()> {
     assert_eq!(read::<3>(&mut stream)?, [5, 1, 0]);
     stream.write_all(&[5, 0])?;
     let request = read::<10>(&mut stream)?;
     assert_eq!(&request[..4], &[5, 1, 0, 1]);
     assert_eq!(&request[4..8], &ORIGINAL_IP);
     let port = u16::from_be_bytes([request[8], request[9]]);
-    assert!(port == NORMAL || port == REFUSE);
+    assert!(port == NORMAL || port == REFUSE || port == STALL);
+    before_reply(port)?;
     let code = if port == REFUSE { 5 } else { 0 };
     stream.write_all(&[5, code, 0, 1, 127, 0, 0, 1, 0, 0])?;
     if code == 0 { echo(stream, b'P') } else { Ok(()) }
@@ -159,6 +168,28 @@ fn app(path: &str) -> AppId {
     AppId::from_wfp_bytes(bytes).unwrap()
 }
 
+#[derive(Clone, Copy)]
+enum Dial {
+    Direct(SocketAddr),
+    Broker { endpoint: SocketAddr, original_port: u16 },
+}
+
+impl Dial {
+    fn connect(self) -> io::Result<TcpStream> {
+        match self {
+            Self::Direct(endpoint) => connect(endpoint),
+            Self::Broker { endpoint, original_port } => {
+                let mut socket = connect(endpoint)?;
+                socket.write_all(&original_port.to_be_bytes())?;
+                if read::<1>(&mut socket)? != *b"K" {
+                    return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "mock upstream refused"));
+                }
+                Ok(socket)
+            }
+        }
+    }
+}
+
 struct Harness {
     direct: Server,
     proxy: Server,
@@ -170,7 +201,11 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
-        let upstream = Server::start(mock_socks);
+        Self::with_upstream(mock_socks)
+    }
+
+    fn with_upstream(handle: impl Fn(TcpStream) -> io::Result<()> + Send + Sync + 'static) -> Self {
+        let upstream = Server::start(handle);
         let endpoint = upstream.addr;
         let mut ack = Snapshot::default();
         ack.backend_changed(Some(1));
@@ -199,18 +234,15 @@ impl Harness {
         )
     }
 
-    fn new_tcp(&self, owner: Option<&AppId>, port: u16) -> io::Result<TcpStream> {
+    fn plan(&self, owner: Option<&AppId>, port: u16) -> Dial {
         match self.route(owner, Transport::Tcp, port) {
-            Route::Direct => connect(self.direct.addr),
-            Route::RedirectToOwnedBroker => {
-                let mut socket = connect(self.proxy.addr)?;
-                socket.write_all(&port.to_be_bytes())?;
-                if read::<1>(&mut socket)? != *b"K" {
-                    return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "mock upstream refused"));
-                }
-                Ok(socket)
-            }
+            Route::Direct => Dial::Direct(self.direct.addr),
+            Route::RedirectToOwnedBroker => Dial::Broker { endpoint: self.proxy.addr, original_port: port },
         }
+    }
+
+    fn new_tcp(&self, owner: Option<&AppId>, port: u16) -> io::Result<TcpStream> {
+        self.plan(owner, port).connect()
     }
 }
 
@@ -271,4 +303,92 @@ fn proxy_refusal_cannot_fall_back_and_selected_udp_bypasses() {
     let (len, _) = sink.recv_from(&mut data).unwrap();
     assert_eq!(&data[..len], b"independent");
     assert_eq!((h.proxy.count(), h.upstream.count()), (1, 1));
+}
+
+
+#[test]
+fn stalled_selected_socks_handshake_does_not_hold_direct_flows() {
+    use std::sync::Mutex;
+    use std::sync::mpsc::{TryRecvError, sync_channel};
+    use std::time::Instant;
+
+    const TCP_CHECKS: usize = 24;
+    const UDP_CHECKS: usize = 16;
+    let (entered_tx, entered_rx) = sync_channel(1);
+    let (release_tx, release_rx) = sync_channel(1);
+    let release_rx = Mutex::new(release_rx);
+    let mut h = Harness::with_upstream(move |stream| {
+        mock_socks_with(stream, |port| {
+            if port == STALL {
+                entered_tx.send(()).unwrap();
+                release_rx.lock().unwrap().recv_timeout(LIMIT).unwrap();
+            }
+            Ok(())
+        })
+    });
+    let selected = app(r"C:\Apps\Dev\worker.exe");
+    let game_like = app(r"C:\Apps\Game\worker.exe");
+    assert!(h.replace(1, std::slice::from_ref(&selected), &[]));
+
+    let plan = h.plan(Some(&selected), STALL);
+    assert!(matches!(plan, Dial::Broker { .. }));
+    let (pending_tx, pending_rx) = sync_channel(1);
+    let pending = thread::spawn(move || pending_tx.send(plan.connect()).unwrap());
+    entered_rx.recv_timeout(LIMIT).unwrap();
+    let blocked_since = Instant::now();
+    assert_eq!(h.upstream.count(), 1);
+    assert!(matches!(pending_rx.try_recv(), Err(TryRecvError::Empty)));
+
+    let direct = h.plan(Some(&game_like), NORMAL);
+    assert!(matches!(direct, Dial::Direct(_)));
+    assert_eq!(h.route(Some(&game_like), Transport::Udp, NORMAL), Route::Direct);
+
+    // Complete all independent direct traffic *before* allowing the blocked
+    // upstream to respond. This is ordering evidence, not a latency target.
+    thread::scope(|scope| {
+        let jobs: Vec<_> = (0..TCP_CHECKS)
+            .map(|n| scope.spawn(move || {
+                let mut conn = direct.connect().unwrap();
+                verify(&mut conn, b'D', n as u8);
+            }))
+            .collect();
+        let udp = scope.spawn(|| {
+            let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let sink = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            sink.set_read_timeout(Some(LIMIT)).unwrap();
+            for n in 0..UDP_CHECKS {
+                client.send_to(&[n as u8], sink.local_addr().unwrap()).unwrap();
+                let mut value = [0];
+                assert_eq!(sink.recv_from(&mut value).unwrap().0, 1);
+                assert_eq!(value, [n as u8]);
+            }
+        });
+        for job in jobs {
+            job.join().unwrap();
+        }
+        udp.join().unwrap();
+    });
+    assert_eq!(h.direct.count(), TCP_CHECKS);
+    assert_eq!((h.proxy.count(), h.upstream.count()), (1, 1));
+    let controls_elapsed = blocked_since.elapsed();
+
+    // A different selected connection must also be independent of the stall.
+    let mut normal = h.new_tcp(Some(&selected), NORMAL).unwrap();
+    verify(&mut normal, b'P', b'1');
+    assert_eq!((h.proxy.count(), h.upstream.count()), (2, 2));
+    assert!(h.replace(2, &[], &[]));
+    verify(&mut h.new_tcp(Some(&selected), NORMAL).unwrap(), b'D', b'2');
+    assert!(matches!(pending_rx.try_recv(), Err(TryRecvError::Empty)));
+
+    // Releasing the original pre-toggle connection preserves its chosen route.
+    release_tx.send(()).unwrap();
+    let mut recovered = pending_rx.recv_timeout(LIMIT).unwrap().unwrap();
+    pending.join().unwrap();
+    verify(&mut recovered, b'P', b'3');
+    assert_eq!((h.proxy.count(), h.upstream.count()), (2, 2));
+    assert_eq!(h.direct.count(), TCP_CHECKS + 1);
+    println!(
+        "loopback only: {TCP_CHECKS} parallel TCP controls + {UDP_CHECKS} UDP controls in \
+         {controls_elapsed:?} before a knowingly stalled SOCKS handshake was released"
+    );
 }

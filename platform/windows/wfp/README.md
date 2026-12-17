@@ -38,7 +38,10 @@ documentation address encoded in the SOCKS handshake, never contacted.
 Checks cover exact identity with equal executable basenames, excluded and
 unattributed traffic, routing of new TCP connections across revisions,
 existing TCP sessions staying on their originally selected path, upstream
-refusal without direct fallback, and independent direct UDP. This is not
+refusal without direct fallback, and independent direct UDP. The stall test holds
+one SOCKS response with a synchronization gate while 24 concurrent direct
+TCP requests, 16 direct UDP controls, and another proxied flow complete.
+Its measured time is diagnostic only, not a CI threshold or a game benchmark. This is not
 proof of Windows kernel redirect, real app attribution, UDP proxying or
 literal game latency on production networking.
 
