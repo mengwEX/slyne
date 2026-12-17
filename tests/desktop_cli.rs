@@ -100,3 +100,52 @@ fn update_check_defaults_to_no_feed_or_network() {
     assert_eq!(fs::read(config).unwrap(),input);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(),1);
 }
+
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn signed_private_update_round_trips_via_companion_cli() {
+    use ring::{digest, signature::{Ed25519KeyPair, KeyPair}};
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+    let dir = tempdir().unwrap();
+    let config = dir.path().join("relay.toml");
+    let manifest = dir.path().join("manifest.json");
+    let package = dir.path().join("relay-rs-0.2.2-windows-x64-desktop-preview.msi");
+    let bytes = b"non-executable ABI test fixture";
+    fs::write(&package, bytes).unwrap();
+    let key = Ed25519KeyPair::from_seed_unchecked(&[8u8; 32]).unwrap();
+    let document = json!({
+        "schema":1,"channel":"preview","target":"windows-x64-msi",
+        "upgrade_code":"c68b50af-07d5-4cc9-938f-372def61e483","version":"0.2.2",
+        "installer_name":package.file_name().unwrap().to_str().unwrap(),
+        "installer_sha256":hex(digest::digest(&digest::SHA256, bytes).as_ref()),
+        "installer_size":bytes.len(),
+    }).to_string();
+    let signature = hex(key.sign(document.as_bytes()).as_ref());
+    fs::write(&manifest, json!({"document":document, "signature":signature}).to_string()).unwrap();
+    let mut trust = toml::Table::new();
+    trust.insert("manifest".into(), toml::Value::String(manifest.display().to_string()));
+    trust.insert("publisher_public_key".into(), toml::Value::String(hex(key.public_key().as_ref())));
+    fs::write(dir.path().join("update.toml"), toml::to_string(&trust).unwrap()).unwrap();
+
+    let (ok, update) = desktop(&config, "update-check", None);
+    assert!(ok);
+    assert_eq!(update["update_state"],"available");
+    assert_eq!(update["available_version"],"0.2.2");
+    assert!(!dir.path().join("verified-updates").exists());
+    let (ok, staged) = desktop(&config,"update-stage",Some(json!({"path":package})));
+    assert!(ok);
+    assert_eq!(staged["update_state"],"verified");
+    assert_eq!(staged["auto_install"],false);
+    assert_eq!(fs::read(staged["staged_installer"].as_str().unwrap()).unwrap(),bytes);
+    assert!(!config.exists());
+    let mut changed = bytes.to_vec();
+    changed[0] ^= 1;
+    fs::write(&package,changed).unwrap();
+    let (ok, rejected) = desktop(&config,"update-stage",Some(json!({"path":package})));
+    assert!(!ok);
+    assert_eq!(rejected["error"],"installer_hash_mismatch");
+    assert_eq!(fs::read(staged["staged_installer"].as_str().unwrap()).unwrap(),bytes);
+}

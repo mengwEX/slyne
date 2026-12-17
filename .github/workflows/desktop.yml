@@ -54,6 +54,9 @@ jobs:
           Set-Content $legacyConfig 'port = 20021' -Encoding utf8NoBOM
           Set-Content $previewConfig 'port = 20022' -Encoding utf8NoBOM
           $legacyConfigHash = (Get-FileHash $legacyConfig).Hash
+          $legacyTrust = Join-Path $oldDataRoot 'update.toml'
+          Set-Content $legacyTrust 'this is intentionally invalid and must not be read by Preview' -Encoding utf8NoBOM
+          $legacyTrustHash = (Get-FileHash $legacyTrust).Hash
           $previewConfigHash = (Get-FileHash $previewConfig).Hash
           $install = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn /norestart /l*v desktop-install.log' -f $msi) -WindowStyle Hidden -PassThru -Wait
           if ($install.ExitCode -ne 0) { Get-Content desktop-install.log -Tail 65; throw "Install exit $($install.ExitCode)" }
@@ -65,7 +68,7 @@ jobs:
             $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
             if ($target -ne (Join-Path $folder 'relay-rs-desktop.exe') -or !(Test-Path $target)) { throw 'Incorrect desktop shortcut target' }
             $cli = Join-Path $folder 'relay-rs.exe'
-            if ((Get-FileHash $legacyConfig).Hash -ne $legacyConfigHash -or (Get-FileHash $previewConfig).Hash -ne $previewConfigHash) { throw 'Preview upgrade changed user settings' }
+            if ((Get-FileHash $legacyConfig).Hash -ne $legacyConfigHash -or (Get-FileHash $previewConfig).Hash -ne $previewConfigHash -or (Get-FileHash $legacyTrust).Hash -ne $legacyTrustHash) { throw 'Preview upgrade changed user settings' }
             $update = (& $cli desktop update-check | ConvertFrom-Json)
             if (-not $update.ok -or $update.current_version -ne $version -or $update.update_state -ne 'not_configured' -or $update.auto_install) { throw 'Installed update status failed' }
             $status = (& $cli --config desktop-empty.toml desktop status | ConvertFrom-Json)

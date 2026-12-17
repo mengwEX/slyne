@@ -52,3 +52,15 @@ CLI: `relay-rs desktop update-check` and `relay-rs desktop update-stage`
 `--config` option and return one JSON response. A result from
 `update-check` is not authorization to install. Verification rejects
 tampered packages, unknown package identity and equal or older versions.
+
+## Publisher notes
+
+Generate a separate Ed25519 keypair in a secure environment, never in
+this repository or on a CI runner. Keep the private key offline. To sign
+the exact document bytes with OpenSSL 3, run
+`openssl pkeyutl -sign -rawin -inkey /secure/preview-ed25519.pem -in document.json -out signature.bin`.
+Put the hexadecimal bytes from `signature.bin` and the original UTF-8
+document text into the envelope. Do not parse and reserialize the
+document after signing. Share a securely confirmed raw 32-byte public
+key in hex over a separate channel; do not send the private key. GitHub
+repository access alone does not establish the update signing key.
