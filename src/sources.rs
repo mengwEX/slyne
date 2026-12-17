@@ -164,7 +164,8 @@ fn inventory(store: &Store) -> Value {
             "state":if same_selection(store).is_some() {"available"} else {"missing"}
         })
     });
-    json!({"schema":1,"ok":true,"sources":sources,"selection":selection,"applied_live":false})
+    json!({"schema":1,"ok":true,"sources":sources,"selection":selection,"applied_live":false,
+        "source_capabilities":{"https_import":true,"https_refresh":true,"address_stored":false}})
 }
 
 pub fn list(profile: &Path) -> Result<Value> {

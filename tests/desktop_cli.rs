@@ -257,6 +257,8 @@ fn provider_allowance_is_independent_redacted_and_preserved_across_node_refresh(
 fn explicit_provider_refresh_rejects_insecure_inputs_and_missing_source_without_a_network_call() {
     let tmp=tempdir().unwrap();
     let cfg=tmp.path().join("relay.toml");
+    let (ok,view)=desktop(&cfg,"sources",None);
+    assert!(ok);assert_eq!(view["source_capabilities"],json!({"https_import":true,"https_refresh":true,"address_stored":false}));
     // The reserved documentation domain should never be contacted for a missing source.
     for (id,url,expected) in [
         ("dev","http://sub.example.test/feed?token=secret-sentinel","source_requires_https"),
