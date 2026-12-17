@@ -16,6 +16,13 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\wfp-policy.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run localhost-only exact-app forwarding simulation (no WFP)
+        shell: pwsh
+        run: |
+          rustc --edition=2024 --test test/wfp-loopback.rs -o wfp-loopback.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\wfp-loopback.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build Windows SDK controller and exercise read-only app ID lookup
         shell: cmd
         run: |

@@ -23,6 +23,25 @@ independent Rust tests and Windows SDK read-only probe have no driver dependency
   without WFP metadata. This is a handshake helper, not an installed listener,
   service, splicer, or application proxy.
 
+## Local forwarding simulation
+
+On a development host, run the standalone fixture with Rust (no driver):
+
+    rustc --edition=2024 --test test/wfp-loopback.rs -o wfp-loopback
+    ./wfp-loopback
+
+Windows CI also runs it. Synthetic executable identities are passed directly
+to policy; they are not obtained from a live connection. The fixture sends
+real bytes between independent direct, broker and mock SOCKS endpoints that
+all bind only to IPv4 loopback. The declared remote IPv4 address is a
+documentation address encoded in the SOCKS handshake, never contacted.
+Checks cover exact identity with equal executable basenames, excluded and
+unattributed traffic, routing of new TCP connections across revisions,
+existing TCP sessions staying on their originally selected path, upstream
+refusal without direct fallback, and independent direct UDP. This is not
+proof of Windows kernel redirect, real app attribution, UDP proxying or
+literal game latency on production networking.
+
 ## Required before calling it operational
 
 1. Compile the kernel half with current WDK and matching SDK/VS build tools:

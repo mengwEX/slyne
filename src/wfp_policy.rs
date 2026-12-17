@@ -7,7 +7,7 @@ use std::net::{IpAddr, SocketAddr};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Capability {
     Unavailable,
-    /// A signed and compatible driver, registered both callouts, and a ready TCP broker.
+    /// A signed and compatible driver, a registered IPv4 callout, and a ready TCP broker.
     WfpTcpV4,
 }
 
