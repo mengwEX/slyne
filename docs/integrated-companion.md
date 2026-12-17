@@ -14,7 +14,9 @@ new installers, or replace the native UI. Use the desktop's **same explicit**
    not an automatic query to a real provider. Missing is unknown, zero can be
    exhausted, and there is no inference from Relay traffic counters.
 3. [Browser profiles](browser-domain-routing.md) use exact and label-boundary suffix
-   domain rules. Give only the chosen test browser an emitted PAC. Its default is
+   domain rules. `desktop browser-profiles` lists policies; `desktop browser-profile-save`
+   edits one policy at its known revision, without overriding another writer.
+   Give only the chosen test browser an emitted PAC. Its default is
    DIRECT, outside Relay; its matched proxy rules have no fallback. `browser trace`
    explains the saved rule, not a live connection. For an inventory-backed target,
    it now returns `source_preference` (`source_id`, `node_id`, available/missing,
@@ -51,7 +53,8 @@ For the two browser tests, install Chrome and a matching local chromedriver, or 
 pre-existing Python Playwright installation and local Chromium binary with
 `--playwright-chromium /path/to/chromium`. The combined scenario imports two
 same-label nodes, saves the *second* source, imports quota only for it, produces
-a PAC, and launches the **same binary** with the selected source, explicit
+a PAC from rules saved via the **desktop JSON contract** (never a hand-written
+rule fixture), and launches the **same binary** with the selected source, explicit
 browser profile, and active diagnostics. In one actual browser it verifies
 the direct request does not affect Relay counters; the proxy request is observed
 and uses the selected exit. When that exit refuses, there is no alternate source

@@ -1,25 +1,25 @@
 //! Explicit opt-in browser profiles, not OS process identification.
 use anyhow::{Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     #[serde(default)]
     pub rules: Vec<Rule>,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     kind: Kind,
     domain: String,
     route: Route,
 }
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 enum Kind { Exact, Suffix }
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Route { Direct, Proxy }
 
@@ -27,18 +27,38 @@ impl Profile {
     fn ordered(&self) -> Result<Vec<(&Rule, String)>> {
         ensure!(self.rules.len() <= 512, "too many browser rules");
         let mut out = Vec::with_capacity(self.rules.len());
+        let mut seen = std::collections::HashSet::with_capacity(self.rules.len());
         for rule in &self.rules {
             let domain = rule.domain.to_ascii_lowercase();
             ensure!(super::config::valid_domain(&domain) && domain.contains('.')
                 && !domain.ends_with(".localhost") && domain.parse::<std::net::IpAddr>().is_err()
                 && domain.rsplit('.').next().is_some_and(|label| label.bytes().any(|b| b.is_ascii_alphabetic())),
                 "invalid browser rule domain; use ASCII DNS labels without a wildcard");
-            ensure!(!out.iter().any(|(r,d): &(&Rule, String)| r.kind == rule.kind && *d == domain),
+            ensure!(seen.insert((rule.kind, domain.clone())),
                 "duplicate browser rule match");
             out.push((rule,domain));
         }
         out.sort_by_key(|(rule, domain)| (rule.kind != Kind::Exact, std::cmp::Reverse(domain.len())));
         Ok(out)
+    }
+
+    /// Validate with exactly the same rules used by PAC and the engine.
+    pub fn normalized(mut self) -> Result<Self> {
+        self.ordered()?;
+        for rule in &mut self.rules {
+            rule.domain.make_ascii_lowercase();
+        }
+        Ok(self)
+    }
+
+    pub fn trace_configured(&self, profile: &str, hostname: &str, selected: usize, path: &std::path::Path) -> Result<Value> {
+        let mut trace = self.trace(profile, hostname, selected)?;
+        if trace["exit"] == "selected_node" && let Some(preference) = crate::sources::preference(path)? {
+            let fields = trace.as_object_mut().expect("browser trace is an object");
+            fields.remove("node_ordinal");
+            fields.insert("source_preference".into(), preference);
+        }
+        Ok(trace)
     }
 
     pub fn engine_rules(&self) -> Result<Vec<String>> {

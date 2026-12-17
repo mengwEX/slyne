@@ -33,6 +33,14 @@ pub enum Action {
     NodeSelect,
     /// Import an optional local provider metadata export. stdin: {source_id,metadata_file}.
     SourceAllowance,
+    /// Inspect saved browser-only policies. Does not read active browser settings.
+    BrowserProfiles,
+    /// Create or replace one policy at its known revision. JSON on stdin.
+    BrowserProfileSave,
+    /// Remove one policy at its known revision. Does not change browser settings.
+    BrowserProfileDelete,
+    /// Explain a hypothetical one-host decision for a saved policy (not live).
+    BrowserProfileTrace,
     Diagnostics,
     DiagnosticLogs,
 }
@@ -95,13 +103,16 @@ fn default_path() -> Result<PathBuf> {
 }
 
 fn read_input<T: serde::de::DeserializeOwned>() -> Result<T> {
+    read_input_limit(MAX_INPUT)
+}
+fn read_input_limit<T: serde::de::DeserializeOwned>(limit: u64) -> Result<T> {
     let mut data = Vec::new();
     std::io::stdin()
         .lock()
-        .take(MAX_INPUT + 1)
+        .take(limit + 1)
         .read_to_end(&mut data)
         .map_err(|_| anyhow::anyhow!("无法读取命令输入"))?;
-    ensure!(data.len() as u64 <= MAX_INPUT, "命令输入太长");
+    ensure!(data.len() as u64 <= limit, "命令输入太长");
     serde_json::from_slice(&data).map_err(|_| anyhow::anyhow!("命令输入不是有效的 JSON"))
 }
 
@@ -200,6 +211,10 @@ fn run(action: Action, path: &Path) -> Result<Value> {
             select(path, input)?;
             Ok(json!({"schema":1,"ok":true,"applied_live":false}))
         }
+        Action::BrowserProfiles => crate::profile_ops::list(path),
+        Action::BrowserProfileSave => crate::profile_ops::save(path, read_input_limit(256 * 1024)?),
+        Action::BrowserProfileDelete => crate::profile_ops::delete(path, read_input()?),
+        Action::BrowserProfileTrace => crate::profile_ops::trace(path, read_input()?),
         Action::SourceAllowance => crate::sources::import_allowance(path, read_input()?),
         Action::Sources => crate::sources::list(path),
         Action::SourceImport => crate::sources::import(path, read_input()?),

@@ -3,6 +3,7 @@ mod browser;
 mod config;
 mod desktop;
 mod diagnostics;
+mod profile_ops;
 mod sources;
 mod update;
 
@@ -125,14 +126,7 @@ fn execute(args: Args) -> Result<()> {
         };
         let policy = settings.browser_profiles.get(profile).context("unknown browser profile")?;
         if let Some(hostname) = hostname {
-            let mut trace = policy.trace(profile, hostname, settings.select_node)?;
-            if trace["exit"] == "selected_node" {
-                if let Some(preference) = sources::preference(&config_path)? {
-                    let fields = trace.as_object_mut().expect("browser trace is an object");
-                    fields.remove("node_ordinal");
-                    fields.insert("source_preference".into(), preference);
-                }
-            }
+            let trace = policy.trace_configured(profile, hostname, settings.select_node, &config_path)?;
             println!("{trace}");
         } else {
             print!("{}", policy.pac(settings.port)?);

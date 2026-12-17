@@ -48,12 +48,7 @@ def main():
         config = root / "relay.toml"
         config.write_text(f"""port={port}
 core={json.dumps(str(args.engine.resolve()))}
-[browser_profiles.design]
-rules=[
- {{kind="exact",domain="proxy-only.test",route="proxy"}},
- {{kind="suffix",domain="example.test",route="proxy"}},
- {{kind="exact",domain="direct.example.test",route="direct"}}
-]
+# Keep unrelated hand-written settings intact.
 """)
         cli = [str(args.relay.resolve()), "--config", str(config)]
         def json_command(params, stdin=None):
@@ -63,6 +58,15 @@ rules=[
             assert str(root) not in result.stdout and "private-export-secret" not in result.stdout
             return json.loads(result.stdout)
         def desktop(action, data=None): return json_command(["desktop", action], data)
+        assert desktop("browser-profiles")["profiles"] == []
+        rules = [{"kind":"exact","domain":"proxy-only.test","route":"proxy"},
+                 {"kind":"suffix","domain":"example.test","route":"proxy"},
+                 {"kind":"exact","domain":"direct.example.test","route":"direct"}]
+        first = desktop("browser-profile-save",{"id":"design","if_revision":None,"rules":rules[:1]})
+        profile = desktop("browser-profile-save",{"id":"design","if_revision":first["profile"]["revision"],"rules":rules})
+        assert profile["changed"] and not profile["applied_live"] and profile["scope"] == "explicit_browser_profile"
+        assert desktop("browser-profiles")["profiles"] == [profile["profile"]]
+        assert "# Keep unrelated hand-written settings intact." in config.read_text()
         for name, endpoint in zip(["home","work"], ports):
             path = root / (name + ".json")
             path.write_text(json.dumps({"proxies":[{"name":"Twin","type":"socks5","server":LOOP,"port":endpoint}]}))
@@ -82,7 +86,10 @@ rules=[
         assert rows["home"]["allowance"]["state"] == "unknown"
         saved_plan = rows["work"]["allowance"].copy()
         assert desktop("update-check")["auto_install"] is False
-        planned = json_command(["browser","trace","design","proxy-only.test"])
+        planned = desktop("browser-profile-trace", {"id":"design","hostname":"proxy-only.test"})
+        legacy_trace = json_command(["browser","trace","design","proxy-only.test"])
+        assert all(planned[k] == v for k, v in legacy_trace.items())
+        assert planned["revision"] == profile["profile"]["revision"] and not planned["applied_live"]
         assert planned["live"] is False and planned["source_preference"] == {**selected,"state":"available"}
         assert "node_ordinal" not in planned and planned["fallback"] is None
         assert json_command(["browser","trace","design","direct.example.test"])["exit"] == "direct"
@@ -125,7 +132,7 @@ rules=[
         assert next(s for s in check["sources"] if s["id"]=="work")["allowance"] == saved_plan
         assert check["selection"] == {**selected,"state":"available"} and not check["applied_live"]
         print(json.dumps({"result":"ok","same_browser":True,"sources":["home","work"],
-              "selected_source":"work","direct_not_observed":True,"observed_proxy_bytes":after["totals"],
+              "selected_source":"work","desktop_saved_rules_used":True,"direct_not_observed":True,"observed_proxy_bytes":after["totals"],
               "provider_remaining_unchanged":5120,"upstream_refusal_no_fallback":True,"stopped":True}))
 
 
