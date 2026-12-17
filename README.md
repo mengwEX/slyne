@@ -1,14 +1,16 @@
-# Relay RS
+# Slyne
 
-面向 Windows、macOS 和 Linux 的本地分流代理。Rust CLI 负责导入订阅、生成规则、管理和启动内核；网络数据面复用 Mihomo，支持导入订阅或手动添加节点。当前不是从零重写所有代理协议，也没有常驻托盘或 GUI。
+面向 Windows、macOS 和 Linux 的本地分流代理。Rust CLI 负责导入订阅、生成规则、管理和启动内核；网络数据面复用 Mihomo，支持导入订阅或手动添加节点。本页说明 `main` 和 v0.1.1 的命令行版；桌面预览在[独立开发分支](https://github.com/mengwEX/slyne/tree/work/slyne-desktop-integrations)，不包含在 v0.1.1 安装包里。
+
+项目已从 Relay RS 更名为 Slyne。已有脚本仍使用 `relay-rs`；无需重装或迁移配置。维护者请参见[仓库迁移与兼容性](docs/repository-migration.md)。
 
 ## 安装包
 
-[私有发布页](https://github.com/mengwEX/relay-rs/releases)提供 Windows x64 `.msi`、macOS Apple Silicon / Intel 通用 `.pkg`、Debian/Ubuntu amd64 `.deb`，并附无需安装的二进制压缩包。这是命令行应用。Windows MSI 仅安装到当前用户并更新其 PATH；macOS 安装至 `/usr/local/bin`；Linux 安装至 `/usr/bin`。这些私有测试包未签名，安装不会启动代理、安装服务或调整系统网络。Mihomo 内核、订阅和证书均不包含在包内。
+[私有发布页](https://github.com/mengwEX/slyne/releases)提供 Windows x64 `.msi`、macOS Apple Silicon / Intel 通用 `.pkg`、Debian/Ubuntu amd64 `.deb`，并附无需安装的二进制压缩包。这是命令行应用。Windows MSI 仅安装到当前用户并更新其 PATH；macOS 安装至 `/usr/local/bin`；Linux 安装至 `/usr/bin`。这些私有测试包未签名，安装不会启动代理、安装服务或调整系统网络。Mihomo 内核、订阅和证书均不包含在包内。
 
 ## 推荐：不改电脑的全局网络
 
-1. 下载 [Mihomo 官方发行版](https://github.com/MetaCubeX/mihomo/releases)，将 `mihomo.exe` 放到自己的工具目录。安装上面的 Relay RS 包，或自行用 `cargo build --locked --release` 构建。
+1. 下载 [Mihomo 官方发行版](https://github.com/MetaCubeX/mihomo/releases)，将 `mihomo.exe` 放到自己的工具目录。安装上面的 Slyne 命令行包，或自行用 `cargo build --locked --release` 构建。
 2. 在自己的配置目录运行 `relay-rs init` 生成 `relay.toml`，设置 `core`。在自己的 PowerShell 用环境变量 `RELAY_SUBSCRIPTION_URL` 设置自己的订阅链接，或配置 `subscription_file` 指向本地 YAML。也可用 `[[manual]]` 配置代理地址。订阅链接是凭据，请勿发到聊天、提交到 Git 或放进 PowerShell 命令历史；可从本地密钥管理或交互读取后设置进程环境。
 3. 运行 `relay-rs.exe check` 检查配置，`relay-rs.exe run` 启动。默认只监听 `127.0.0.1:17891`，不写系统代理、不启用 TUN、不设开机启动。若端口占用，在配置中换端口。
 4. 在支持单应用代理设置的应用中填 `http://127.0.0.1:17891`，或单独启动代理浏览器配置。比如另开一个 Edge 配置：`msedge.exe --user-data-dir="%LOCALAPPDATA%\RelayEdge" --proxy-server=http://127.0.0.1:17891`（此例为 cmd 语法）。终端/Codex CLI 则用 `relay-rs.exe exec -- pwsh` 或 `relay-rs.exe exec -- codex`。环境变量只传给这次启动的进程和其子进程；应用不遵守代理环境变量时，这个方式不起作用。
