@@ -33,6 +33,7 @@ struct State {
     screen: Screen,
     section: SettingsSection,
     filter: AppFilter,
+    search: rune::TextEdit,
     app: Option<AppHandle<Self>>,
     cli: Option<Cli>,
     tray_ready: bool,
@@ -51,6 +52,7 @@ impl Default for State {
             screen: Screen::Overview,
             section: SettingsSection::Connection,
             filter: AppFilter::Selected,
+            search: rune::TextEdit::new(""),
             app: None,
             cli: None,
             tray_ready: false,
@@ -289,13 +291,14 @@ fn main() {
                 ("failed", |s| {
                     preview_fixture(s, "unavailable", false, false);
                     s.status = None;
+                    s.message = "Could not reach Relay.";
                 }),
             ]
         } else {
             &[]
         },
         min_size: Some((410.0, 470.0)),
-        ..AppSpec::new(app_name, (820.0, 520.0), State::default, ui::view)
+        ..AppSpec::new(app_name, (690.0, 505.0), State::default, ui::view)
     })
     .on_close_request(|s, tx| {
         if s.tray_ready {
@@ -399,9 +402,10 @@ fn preview_fixture(s: &mut State, mode: &str, running: bool, subscription: bool)
             true,
         ),
         ("Firefox.exe", r"C:\Apps\Firefox.exe", true, true),
+        ("Obsidian.exe", r"C:\Apps\Obsidian.exe", true, false),
+        ("Windows Terminal.exe", r"C:\Apps\Terminal.exe", true, true),
         ("Linear.exe", r"C:\Apps\Linear.exe", false, true),
         ("Editor.exe", r"C:\Apps\Editor.exe", false, false),
-        ("Terminal.exe", r"C:\Apps\Terminal.exe", false, true),
     ]
     .into_iter()
     .map(|(name, path, selected, running)| Application {
