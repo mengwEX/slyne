@@ -209,19 +209,24 @@ mod tests {
     }
     #[test]
     fn explicit_signed_receipts_only() {
+        let (major, minor, patch) = version(env!("CARGO_PKG_VERSION")).unwrap();
+        let offered = if let Some(patch) = patch.checked_add(1) {
+            format!("{major}.{minor}.{patch}")
+        } else if let Some(minor) = minor.checked_add(1) {
+            format!("{major}.{minor}.0")
+        } else {
+            format!("{}.0.0", major.checked_add(1).unwrap())
+        };
+        let installer =
+            format!(r"C:\Private\verified-updates\relay-rs-{offered}-windows-x64-desktop-preview.msi");
         let mut model = Model::default();
         model.finish(
             Op::Check,
-            Ok(&response("available", Some("0.2.3"), None, false)),
+            Ok(&response("available", Some(&offered), None, false)),
         );
         assert!(model.can_stage());
-        let r = response(
-            "verified",
-            Some("0.2.3"),
-            Some(r"C:\Private\verified-updates\relay-rs-0.2.3-windows-x64-desktop-preview.msi"),
-            false,
-        );
-        assert!(receipt(Op::Check, Some("0.2.3"), &r).is_none());
+        let r = response("verified", Some(&offered), Some(&installer), false);
+        assert!(receipt(Op::Check, Some(&offered), &r).is_none());
         model.finish(Op::Stage, Ok(&r));
         assert_eq!(model.state, Some(Phase::Verified));
         assert!(!model.can_stage());
