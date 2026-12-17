@@ -1,0 +1,27 @@
+name: Windows WFP prototype
+on:
+  push:
+    branches: [windows-wfp-backend]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  user-mode-only:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          rustc --edition=2024 --test src/wfp_policy.rs -o wfp-policy.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\wfp-policy.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build Windows SDK controller and exercise read-only app ID lookup
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%I in (\`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath\`) do set "VSROOT=%%I"
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          cl /nologo /W4 /std:c11 /DRELAY_WFP_PROBE_TEST platform\windows\wfp\backend-wfp.c /Fe:wfp-probe.exe fwpuclnt.lib
+          if errorlevel 1 exit /b 1
+          wfp-probe.exe "%SystemRoot%\System32\cmd.exe"
