@@ -720,13 +720,16 @@ fn provider_sources(s: &State, t: Tone, sources: &[crate::cli::Source]) -> El {
                         move |s, tx| s.source_dialog(tx, Some(id.clone())),
                     )),
             )
-            .child(line(t))
-            .child(copy(
-                t,
-                "Preferred exit · saved, not applied",
-                SMALL,
-                t.muted,
-            ));
+            .child(line(t));
+        if let Some(plan) = &f.allowance {
+            detail = detail.child(plan_section(s, t, f, plan));
+        }
+        detail = detail.child(copy(
+            t,
+            "Preferred exit · saved, not applied",
+            SMALL,
+            t.muted,
+        ));
         if f.nodes.is_empty() {
             detail =
                 detail.child(copy(t, "No supported nodes in this source.", BODY, t.muted).wrap());
@@ -809,6 +812,95 @@ fn provider_sources(s: &State, t: Tone, sources: &[crate::cli::Source]) -> El {
                 .child(detail),
         )
 }
+fn plan_section(
+    s: &State,
+    t: Tone,
+    source: &crate::cli::Source,
+    plan: &crate::allowance::Plan,
+) -> El {
+    let open = s.plan_details_for.as_deref() == Some(source.id.as_str());
+    let id = source.id.clone();
+    let not_reported = || t.lang.text("Not provided").to_owned();
+    let format_b = |b: Option<u64>| b.map(telemetry::bytes).unwrap_or_else(not_reported);
+    let remain = format_b(plan.remaining());
+    let toggle = button(
+        "plan-details",
+        if open { "Hide plan" } else { "Plan details" },
+        Some(Icon::Node),
+        t,
+        true,
+        false,
+        move |s, _| {
+            s.plan_details_for = if open { None } else { Some(id.clone()) };
+        },
+    );
+    let mut area = col().key("source-plan").w_full().gap(6.).child(
+        row()
+            .center_y()
+            .gap(7.)
+            .child(copy(t, "Remaining", SMALL, t.muted))
+            .child(txt(remain, EMPH, t.ink).grow(1.))
+            .child(toggle),
+    );
+    if open {
+        let id = source.id.clone();
+        let field = |k: &str, value: String| {
+            row()
+                .w_full()
+                .center_y()
+                .gap(7.)
+                .child(copy(t, k, SMALL, t.muted).w(95.))
+                .child(txt(value, BODY, t.ink).grow(1.).min_w(0.).wrap())
+        };
+        let verified = plan.verified();
+        area = area
+            .child(field(
+                "Total allowance",
+                format_b(verified.then_some(plan.total_bytes).flatten()),
+            ))
+            .child(field(
+                "Expires",
+                crate::allowance::utc(verified.then_some(plan.expires_at_unix).flatten())
+                    .unwrap_or_else(not_reported),
+            ))
+            .child(field(
+                "Resets",
+                crate::allowance::utc(verified.then_some(plan.resets_at_unix).flatten())
+                    .unwrap_or_else(not_reported),
+            ))
+            .child(field(
+                "Imported",
+                crate::allowance::utc(plan.observed_at_unix).unwrap_or_else(not_reported),
+            ))
+            .child(
+                copy(
+                    t,
+                    if plan.remaining().is_some()
+                        && plan.remaining_basis.as_deref()
+                            == Some("calculated_from_reported_fields")
+                    {
+                        "Remaining = provider total minus provider-reported usage."
+                    } else {
+                        "Only information supplied by this source is shown."
+                    },
+                    SMALL,
+                    t.muted,
+                )
+                .wrap(),
+            )
+            .child(button(
+                "import-plan",
+                "Import plan metadata",
+                Some(Icon::Import),
+                t,
+                s.ready(),
+                false,
+                move |s, tx| s.plan_dialog(tx, id.clone()),
+            ));
+    }
+    area.child(line(t))
+}
+
 fn display_label(s: &str, limit: usize) -> String {
     let mut out: String = s.chars().filter(|c| !c.is_control()).take(limit).collect();
     if s.chars().count() > limit {

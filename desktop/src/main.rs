@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+mod allowance;
 mod brand;
 mod cli;
 mod icons;
@@ -59,6 +60,7 @@ struct State {
     source_selection: Option<NodeSelection>,
     source_focus: Option<String>,
     source_form: bool,
+    plan_details_for: Option<String>,
     source_label: rune::TextEdit,
     busy: bool,
     pending_quit: bool,
@@ -93,6 +95,7 @@ impl Default for State {
             source_selection: None,
             source_focus: None,
             source_form: false,
+            plan_details_for: None,
             source_label: rune::TextEdit::new(""),
             busy: false,
             pending_quit: false,
@@ -109,6 +112,7 @@ enum Job {
     Import,
     Sources,
     ImportSource,
+    ImportPlan,
     SelectNode,
     Select,
     Start,
@@ -324,6 +328,46 @@ impl State {
         );
     }
 
+    fn plan_dialog(&mut self, tx: &mut Tx, source_id: String) {
+        if !self.ready() {
+            return;
+        }
+        let Some(source) = self
+            .sources
+            .as_ref()
+            .and_then(|v| v.iter().find(|f| f.id == source_id))
+        else {
+            return;
+        };
+        if source.allowance.is_none() {
+            return;
+        }
+        tx.open_file(
+            FileDialogOptions {
+                title: Locale::system()
+                    .text("Choose provider plan metadata")
+                    .into(),
+                ..FileDialogOptions::default()
+            }
+            .add_to_recent(false),
+            move |s: &mut State, result, _| match result {
+                Ok(Some(path)) if path.is_absolute() => match path.to_str() {
+                    Some(file) => match Call::json(
+                        "source-allowance",
+                        serde_json::json!({"source_id":source_id,"metadata_file":file}),
+                    ) {
+                        Ok(call) => s.dispatch(Job::ImportPlan, call),
+                        Err(e) => s.message = e,
+                    },
+                    None => s.message = "Use a file path that can be represented as text.",
+                },
+                Ok(Some(_)) => s.message = "Choose an absolute file path.",
+                Ok(None) => (),
+                Err(_) => s.message = "Could not open the file chooser.",
+            },
+        );
+    }
+
     fn select_node(&mut self, source_id: &str, node_id: &str) {
         match Call::json(
             "node-select",
@@ -395,6 +439,7 @@ impl State {
             (Ok(_), Job::Import) if success => "Subscription imported.",
             (Ok(_), Job::Sources) if success => "",
             (Ok(_), Job::ImportSource) if success => "Source saved.",
+            (Ok(_), Job::ImportPlan) if success => "Plan metadata imported.",
             (Ok(_), Job::SelectNode) if success => "Node preference saved.",
             (Ok(_), Job::Select) if success => "Selection saved.",
             (Ok(_), Job::Refresh | Job::Quit) if success => "",
@@ -406,7 +451,10 @@ impl State {
             }
             self.log.push(self.message);
         }
-        let inventory = if matches!(job, Job::Sources | Job::ImportSource | Job::SelectNode) {
+        let inventory = if matches!(
+            job,
+            Job::Sources | Job::ImportSource | Job::ImportPlan | Job::SelectNode
+        ) {
             outcome.primary.as_ref().ok()
         } else {
             outcome.sources.as_ref().and_then(|v| v.as_ref().ok())
@@ -532,6 +580,7 @@ fn main() {
                     s.screen = Screen::Sources;
                     s.sources = Some(vec![
                         cli::Source {
+                            allowance: None,
                             id: "work".into(),
                             label: "Work".into(),
                             nodes: vec![
@@ -546,6 +595,7 @@ fn main() {
                             ],
                         },
                         cli::Source {
+                            allowance: None,
                             id: "personal".into(),
                             label: "Personal".into(),
                             nodes: vec![cli::Node {

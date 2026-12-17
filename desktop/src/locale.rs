@@ -81,6 +81,21 @@ impl Locale {
             "Local source" => "本地订阅",
             "No sources" => "暂无订阅",
             "Nodes" => "节点",
+            "Remaining" => "剩余流量",
+            "Plan details" => "套餐详情",
+            "Hide plan" => "收起套餐",
+            "Not provided" => "未提供",
+            "Total allowance" => "套餐总量",
+            "Expires" => "到期时间",
+            "Resets" => "重置时间",
+            "Imported" => "导入时间",
+            "Only information supplied by this source is shown." => "仅显示该订阅提供的套餐信息。",
+            "Remaining = provider total minus provider-reported usage." => {
+                "剩余流量由服务方报告的套餐总量减去已用量计算。"
+            }
+            "Choose provider plan metadata" => "选择服务方套餐元数据",
+            "Import plan metadata" => "导入套餐信息",
+            "Plan metadata imported." => "套餐信息已导入。",
             "The existing profile is saved. Source grouping and node inspection are not available in this build." => {
                 "已保存现有配置。当前版本不支持订阅分组或查看节点。"
             }

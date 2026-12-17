@@ -22,6 +22,7 @@ pub struct Source {
     pub id: String,
     pub label: String,
     pub nodes: Vec<Node>,
+    pub allowance: Option<crate::allowance::Plan>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
