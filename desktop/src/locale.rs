@@ -1,0 +1,227 @@
+//! Product copy keyed by the English source text. Never translate user-provided labels/paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Locale {
+    English,
+    SimplifiedChinese,
+}
+
+impl Locale {
+    pub fn preferred(preferences: &[String]) -> Self {
+        for tag in preferences {
+            let normalized = tag.to_ascii_lowercase().replace('_', "-");
+            let mut parts = normalized.split(['-', '.', '@']);
+            match parts.next() {
+                Some("en") => return Self::English,
+                Some("zh") => {
+                    let parts: Vec<_> = parts.collect();
+                    if parts.contains(&"hans")
+                        || (!parts.contains(&"hant")
+                            && !parts.iter().any(|p| matches!(*p, "tw" | "hk" | "mo")))
+                    {
+                        return Self::SimplifiedChinese;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self::English
+    }
+
+    pub fn system() -> Self {
+        Self::preferred(&rune::system_languages())
+    }
+
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::SimplifiedChinese => "zh-Hans",
+        }
+    }
+
+    pub fn text<'a>(self, source: &'a str) -> &'a str {
+        if self == Self::English {
+            return source;
+        }
+        match source {
+            "Overview" => "总览",
+            "Sources & nodes" => "订阅与节点",
+            "Rules" => "分流规则",
+            "Activity" => "活动",
+            "Settings" => "设置",
+            "Routing on" => "分流已启用",
+            "Routing off" => "分流已关闭",
+            "Routing unavailable" => "分流不可用",
+            "Checking Relay" => "正在检查",
+            "Status unknown" => "状态未知",
+            "Relay is accepting eligible new connections." => "Relay 正在接收符合规则的新连接。",
+            "No traffic is being routed through Relay." => "目前没有流量经过 Relay。",
+            "This build saves setup but cannot route traffic." => {
+                "当前版本可以保存配置，但不会接管流量。"
+            }
+            "Waiting for the local companion." => "正在连接本地服务。",
+            "Relay could not verify the routing service." => "无法确认分流服务状态。",
+            "Stop routing" => "停止分流",
+            "Start routing" => "启动分流",
+            "Set up a source" => "添加订阅",
+            "Check status" => "检查状态",
+            "Route" => "路径",
+            "This device" => "本机",
+            "App rules" => "应用规则",
+            "Engine ready" => "引擎已就绪",
+            "Not routing" => "未启用分流",
+            "Proxy exit" => "代理出口",
+            "Not verified" => "未验证",
+            "No source" => "未配置订阅",
+            "Download" => "下载",
+            "Upload" => "上传",
+            "Transfer" => "实时速率",
+            "Live connections" => "实时连接",
+            "View activity" => "查看连接",
+            "Sources" => "订阅",
+            "Local source" => "本地订阅",
+            "No sources" => "暂无订阅",
+            "Nodes" => "节点",
+            "The existing profile is saved. Source grouping and node inspection are not available in this build." => {
+                "已保存现有配置。当前版本不支持订阅分组或查看节点。"
+            }
+            "Import a profile to configure a source." => "导入配置以添加订阅。",
+            "Subscription URL or local file" | "Subscription URL or local file path" => {
+                "订阅地址或本地文件"
+            }
+            "Import URL" => "导入地址",
+            "Choose file" => "选择文件",
+            "Refresh" => "刷新",
+            "Add source" | "Add a source" => "添加订阅",
+            "Name this source, then choose its subscription file." => {
+                "为订阅命名，然后选择订阅文件。"
+            }
+            "Source name" => "订阅名称",
+            "Replace file" => "替换文件",
+            "Preferred exit · saved, not applied" => "首选出口 · 已保存，未生效",
+            "No supported nodes in this source." => "该订阅没有受支持的节点。",
+            "The saved node is missing. Choose another node." => {
+                "原选节点已不存在，请选择其他节点。"
+            }
+            "Preferred" => "首选",
+            "Select" => "选用",
+            "Applications" => "应用",
+            "Domain rules" => "域名规则",
+            "App" | "Application" => "应用",
+            "Domain" => "域名",
+            "Combined application and domain rules are unavailable in this build." => {
+                "当前版本尚不支持应用与域名组合规则。"
+            }
+            "Search applications" => "搜索应用",
+            "Add app" => "添加应用",
+            "Selected" => "已选",
+            "Running" => "运行中",
+            "Not running" => "未运行",
+            "No matching applications." => "没有匹配的应用。",
+            "Select an application" => "选择应用程序",
+            "Cannot read this application path." => "无法读取该应用的路径。",
+            "Could not open the application picker." => "无法打开应用选择窗口。",
+            "Connections & logs" => "连接与日志",
+            "Logs" => "日志",
+            "No desktop events recorded in this session." => "本次会话没有操作日志。",
+            "Destination" => "目标地址",
+            "Rule" => "规则",
+            "Exit" => "出口",
+            "No connection data from the routing backend." => "尚未获取分流引擎的连接数据。",
+            "Local diagnostics" => "本地诊断",
+            "Diagnostics" => "诊断",
+            "Updates" => "更新",
+            "Installed version" => "已安装版本",
+            "Update checks are not available in this build." => "当前版本不支持检查更新。",
+            "Follow system" => "跟随系统",
+            "Appearance" => "外观",
+            "Language" => "语言",
+            "Enter a subscription address or choose a local file." => {
+                "请输入订阅地址，或选择本地文件。"
+            }
+            "Use one subscription address or local file path." => {
+                "一次只能输入一个订阅地址或文件路径。"
+            }
+            "Import a Relay subscription" => "导入 Relay 订阅",
+            "Use a file path that can be represented as text." => "请选择可识别的文件路径。",
+            "Could not open the file chooser. You can paste a local path instead." => {
+                "无法打开文件选择窗口。可以改为粘贴文件路径。"
+            }
+            "Use a name of up to 120 bytes: letters, numbers, spaces, -_.()." => {
+                "名称仅支持字母、数字、空格和 -_.()，最多 120 字节。"
+            }
+            "Choose a subscription file" => "选择订阅文件",
+            "Choose an absolute file path." => "请选择完整文件路径。",
+            "Could not open the file chooser." => "无法打开文件选择窗口。",
+            "The Relay command-line companion is unavailable." => "无法连接 Relay 命令行组件。",
+            "Working…" => "正在处理…",
+            "App routing is unavailable on this installation." => "当前版本不能接管应用流量。",
+            "App routing was requested." => "已请求启动应用分流。",
+            "App routing stopped." => "应用分流已停止。",
+            "Subscription imported." => "订阅已导入。",
+            "Source saved." => "订阅已保存。",
+            "Node preference saved." => "首选节点已保存。",
+            "Selection saved." => "应用选择已保存。",
+            "Relay could not complete this request." => "Relay 无法完成此操作。",
+            "Could not refresh the application list." => "无法刷新应用列表。",
+            "Could not reach Relay." => "无法连接 Relay。",
+            "Open Relay RS" => "打开 Relay RS",
+            "Stop routing and quit" => "停止分流并退出",
+            "Relay RS Preview" => "Relay RS 预览版",
+            "Could not encode the request." => "无法封装本次请求。",
+            "Could not locate the installed app." => "找不到已安装的应用。",
+            "The Relay command-line companion is missing. Reinstall Relay RS." => {
+                "缺少 Relay 命令行组件。请重新安装 Relay RS。"
+            }
+            "Could not launch the Relay companion." => "无法启动 Relay 命令行组件。",
+            "Could not read the Relay companion's exit status." => {
+                "无法读取 Relay 命令行组件的运行结果。"
+            }
+            "The Relay companion did not respond in time." => "Relay 命令行组件响应超时。",
+            "Could not write to the Relay companion." => "无法向 Relay 命令行组件发送请求。",
+            "Could not read the Relay companion response." => "无法读取 Relay 命令行组件的响应。",
+            "The Relay companion returned too much data." => "Relay 命令行组件返回的数据过多。",
+            "Invalid response from the Relay companion. Update both together." => {
+                "Relay 命令行组件的响应不兼容。请同时更新应用和组件。"
+            }
+            "The Relay companion exited unexpectedly." => "Relay 命令行组件意外退出。",
+            "Could not locate the Relay configuration." => "找不到 Relay 配置。",
+            value => value,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Locale;
+    fn preferred(tags: &[&str]) -> Locale {
+        let tags: Vec<_> = tags.iter().copied().map(String::from).collect();
+        Locale::preferred(&tags)
+    }
+
+    #[test]
+    fn looks_up_the_first_supported_os_preference() {
+        use Locale::*;
+        assert_eq!(preferred(&["en-GB", "zh-CN"]), English);
+        assert_eq!(
+            preferred(&["fr-FR", "zh-Hans-SG", "en-US"]),
+            SimplifiedChinese
+        );
+        assert_eq!(preferred(&["zh_CN.UTF-8"]), SimplifiedChinese);
+        assert_eq!(preferred(&["zh-Hant-TW", "en-US"]), English);
+        assert_eq!(preferred(&["zh-TW", "zh-Hans"]), SimplifiedChinese);
+        assert_eq!(preferred(&["C", "de-DE"]), English);
+        assert_eq!(preferred(&[]), English);
+    }
+
+    #[test]
+    fn common_actions_and_error_copy_are_localized() {
+        let lang = Locale::SimplifiedChinese;
+        assert_eq!(lang.text("Sources & nodes"), "订阅与节点");
+        assert_eq!(lang.text("Node preference saved."), "首选节点已保存。");
+        assert_eq!(
+            lang.text("The Relay companion did not respond in time."),
+            "Relay 命令行组件响应超时。"
+        );
+        assert_eq!(Locale::English.text("Settings"), "Settings");
+    }
+}

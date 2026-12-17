@@ -1,5 +1,6 @@
 use super::{AppFilter, Application, Call, Job, Screen, SettingsSection, State, brand};
 use crate::icons::{Icon, glyph};
+use crate::locale::Locale;
 use rune::{
     Color, Cx, El, FileDialogOptions, ScrollSpec, TextStyle, Tx, col, el, row, secret_input, text,
     text_input,
@@ -15,6 +16,7 @@ const RATE: TextStyle = TextStyle::new(25., 580.);
 
 #[derive(Clone, Copy)]
 pub(super) struct Tone {
+    pub lang: Locale,
     base: Color,
     rail: Color,
     layer: Color,
@@ -27,10 +29,14 @@ pub(super) struct Tone {
     dim: Color,
 }
 impl Tone {
-    fn new(dark: bool) -> Self {
+    fn system<S>(cx: &Cx<S>) -> Self {
+        Self::new(cx.system_dark(), Locale::preferred(cx.system_languages()))
+    }
+    fn new(dark: bool, lang: Locale) -> Self {
         let c = Color::srgba;
         if dark {
             Self {
+                lang,
                 base: c(0x18202eff),
                 rail: c(0x111827ff),
                 layer: c(0x202b3cff),
@@ -44,6 +50,7 @@ impl Tone {
             }
         } else {
             Self {
+                lang,
                 base: c(0xf6f8fcff),
                 rail: c(0xe8edf7ff),
                 layer: c(0xeaf0faff),
@@ -61,6 +68,9 @@ impl Tone {
 fn txt(s: impl Into<String>, style: TextStyle, c: Color) -> El {
     text(s.into()).font(style).color(c)
 }
+fn copy(t: Tone, source: &str, style: TextStyle, c: Color) -> El {
+    txt(t.lang.text(source), style, c)
+}
 fn line(t: Tone) -> El {
     el().w_full().h(1.).fill(t.edge)
 }
@@ -76,6 +86,7 @@ fn button(
     emph: bool,
     f: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
+    let label = t.lang.text(label);
     let fg = if enabled { t.ink } else { t.dim };
     let mut btn = row()
         .key(key.to_owned())
@@ -152,6 +163,7 @@ fn nav_item(
     compact: bool,
 ) -> El {
     let current = s.screen == to;
+    let label = t.lang.text(label);
     let mut item = row()
         .key(id.to_owned())
         .w_full()
@@ -187,7 +199,7 @@ fn navigation(s: &State, t: Tone, compact: bool) -> El {
         .center_y()
         .child(brand::mark(36.));
     if !compact {
-        identity = identity.child(txt("Relay RS", H2, t.ink));
+        identity = identity.child(copy(t, "Relay RS", H2, t.ink));
     }
     col()
         .key("main-navigation")
@@ -245,7 +257,7 @@ fn navigation(s: &State, t: Tone, compact: bool) -> El {
         ))
 }
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = Tone::new(cx.system_dark());
+    let t = Tone::system(cx);
     let compact = cx.window_size().0 < 805.;
     let workspace = match s.screen {
         Screen::Overview => overview(s, t),
@@ -265,10 +277,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !s.message.is_empty() {
         body = body
             .child(line(t))
-            .child(txt(s.message, SMALL, t.muted).wrap());
+            .child(copy(t, s.message, SMALL, t.muted).wrap());
     }
     row()
         .key("relay-root")
+        .lang(t.lang.tag())
         .w_full()
         .h_full()
         .fill(t.base)
@@ -301,7 +314,7 @@ fn overview(s: &State, t: Tone) -> El {
         .gap(10.)
         .center_y()
         .justify_between()
-        .child(txt("Overview", H1, t.ink))
+        .child(copy(t, "Overview", H1, t.ink))
         .child(
             row()
                 .gap(7.)
@@ -311,7 +324,7 @@ fn overview(s: &State, t: Tone) -> El {
                 .radius(5.)
                 .fill(t.layer)
                 .child(dot(if on { t.accent } else { t.dim }))
-                .child(txt(name, SMALL, t.muted)),
+                .child(copy(t, name, SMALL, t.muted)),
         );
     header = header.key("overview-header");
     let action = if on {
@@ -367,7 +380,7 @@ fn overview(s: &State, t: Tone) -> El {
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(txt("Route", H2, t.ink))
+                .child(copy(t, "Route", H2, t.ink))
                 .child(action),
         )
         .child(
@@ -404,7 +417,7 @@ fn overview(s: &State, t: Tone) -> El {
                     false,
                 )),
         )
-        .child(txt(hint, SMALL, t.muted).wrap());
+        .child(copy(t, hint, SMALL, t.muted).wrap());
     let meter = |ico: Icon, label: &str| {
         row()
             .grow(1.)
@@ -416,14 +429,14 @@ fn overview(s: &State, t: Tone) -> El {
             .child(
                 col()
                     .gap(2.)
-                    .child(txt(label, SMALL, t.muted))
-                    .child(txt("—", RATE, t.ink)),
+                    .child(copy(t, label, SMALL, t.muted))
+                    .child(copy(t, "—", RATE, t.ink)),
             )
     };
     let transfer = col()
         .w_full()
         .gap(9.)
-        .child(txt("Transfer", H2, t.ink))
+        .child(copy(t, "Transfer", H2, t.ink))
         .child(line(t))
         .child(
             row()
@@ -442,7 +455,7 @@ fn overview(s: &State, t: Tone) -> El {
                 .gap(9.)
                 .center_y()
                 .child(icon_tile(Icon::Activity, 33., t, false))
-                .child(txt("Live connections", EMPH, t.ink)),
+                .child(copy(t, "Live connections", EMPH, t.ink)),
         )
         .child(button(
             "open-activity",
@@ -467,8 +480,8 @@ fn route_point(t: Tone, icon: Icon, label: &str, value: &str, central: bool) -> 
         .center()
         .gap(5.)
         .child(icon_tile(icon, 44., t, central))
-        .child(txt(label, EMPH, t.ink))
-        .child(txt(value, SMALL, t.muted))
+        .child(copy(t, label, EMPH, t.ink))
+        .child(copy(t, value, SMALL, t.muted))
 }
 fn rail(t: Tone, on: bool) -> El {
     let accent = if on { t.accent } else { t.dim };
@@ -500,7 +513,7 @@ fn sources(s: &State, t: Tone) -> El {
         .py(12.)
         .fill(t.rail)
         .radius(8.)
-        .child(txt("Sources", EMPH, t.ink))
+        .child(copy(t, "Sources", EMPH, t.ink))
         .child(
             row()
                 .h(33.)
@@ -510,7 +523,8 @@ fn sources(s: &State, t: Tone) -> El {
                 .radius(6.)
                 .fill(t.select)
                 .child(glyph(Icon::Sources, 16., t.accent))
-                .child(txt(
+                .child(copy(
+                    t,
                     if existing {
                         "Local source"
                     } else {
@@ -521,16 +535,16 @@ fn sources(s: &State, t: Tone) -> El {
                 )),
         );
     let mut right=col().grow(1.).min_w(0.).gap(10.)
-        .child(row().gap(9.).center_y().child(icon_tile(Icon::Node,34.,t,false)).child(txt("Nodes",H2,t.ink)))
+        .child(row().gap(9.).center_y().child(icon_tile(Icon::Node,34.,t,false)).child(copy(t,"Nodes",H2,t.ink)))
         .child(line(t))
-        .child(txt(if existing{"The existing profile is saved. Source grouping and node inspection are not available in this build."}
+        .child(copy(t, if existing{"The existing profile is saved. Source grouping and node inspection are not available in this build."}
             else{"Import a profile to configure a source."},BODY,t.muted).wrap());
     right = right
-        .child(txt("Subscription URL or local file", EMPH, t.ink))
+        .child(copy(t, "Subscription URL or local file", EMPH, t.ink))
         .child(
             secret_input(&s.subscription, BODY)
                 .key("subscription")
-                .label("Subscription URL or local file path")
+                .label(t.lang.text("Subscription URL or local file path"))
                 .color(t.ink)
                 .on_secret_edit(|s: &mut State| &mut s.subscription)
                 .fill(t.layer)
@@ -562,7 +576,7 @@ fn sources(s: &State, t: Tone) -> El {
                 )),
         );
     page()
-        .child(txt("Sources & nodes", H1, t.ink))
+        .child(copy(t, "Sources & nodes", H1, t.ink))
         .child(row().w_full().min_h(282.).gap(14.).child(left).child(right))
 }
 fn provider_sources(s: &State, t: Tone, sources: &[crate::cli::Source]) -> El {
@@ -584,7 +598,7 @@ fn provider_sources(s: &State, t: Tone, sources: &[crate::cli::Source]) -> El {
         .py(10.)
         .fill(t.rail)
         .radius(8.)
-        .child(txt("Sources", EMPH, t.ink))
+        .child(copy(t, "Sources", EMPH, t.ink))
         .child(button(
             "new-source",
             "Add source",
@@ -633,10 +647,11 @@ fn provider_sources(s: &State, t: Tone, sources: &[crate::cli::Source]) -> El {
     let mut detail = col().grow(1.).min_w(0.).gap(10.);
     if s.source_form || sources.is_empty() {
         detail = detail
-            .child(txt("Add a source", H2, t.ink))
+            .child(copy(t, "Add a source", H2, t.ink))
             .child(line(t))
             .child(
-                txt(
+                copy(
+                    t,
                     "Name this source, then choose its subscription file.",
                     BODY,
                     t.muted,
@@ -646,9 +661,9 @@ fn provider_sources(s: &State, t: Tone, sources: &[crate::cli::Source]) -> El {
             .child(
                 text_input(&s.source_label, BODY)
                     .key("source-label")
-                    .label("Source name")
+                    .label(t.lang.text("Source name"))
                     .color(t.ink)
-                    .placeholder("Source name", t.muted)
+                    .placeholder(t.lang.text("Source name"), t.muted)
                     .on_edit(|s: &mut State| &mut s.source_label)
                     .h(34.)
                     .px(8.)
@@ -685,16 +700,23 @@ fn provider_sources(s: &State, t: Tone, sources: &[crate::cli::Source]) -> El {
                     )),
             )
             .child(line(t))
-            .child(txt("Preferred exit · saved, not applied", SMALL, t.muted));
+            .child(copy(
+                t,
+                "Preferred exit · saved, not applied",
+                SMALL,
+                t.muted,
+            ));
         if f.nodes.is_empty() {
-            detail = detail.child(txt("No supported nodes in this source.", BODY, t.muted).wrap());
+            detail =
+                detail.child(copy(t, "No supported nodes in this source.", BODY, t.muted).wrap());
         }
         if s.source_selection
             .as_ref()
             .is_some_and(|current| current.source_id == f.id && current.state == "missing")
         {
             detail = detail.child(
-                txt(
+                copy(
+                    t,
                     "The saved node is missing. Choose another node.",
                     BODY,
                     t.muted,
@@ -744,7 +766,7 @@ fn provider_sources(s: &State, t: Tone, sources: &[crate::cli::Source]) -> El {
             row()
                 .center_y()
                 .gap(8.)
-                .child(txt("Sources & nodes", H1, t.ink).grow(1.))
+                .child(copy(t, "Sources & nodes", H1, t.ink).grow(1.))
                 .child(button(
                     "refresh-sources",
                     "Refresh",
@@ -797,7 +819,9 @@ fn rule_tabs(s: &State, t: Tone) -> El {
         ))
 }
 fn rules(s: &State, t: Tone) -> El {
-    let mut p = page().child(txt("Rules", H1, t.ink)).child(rule_tabs(s, t));
+    let mut p = page()
+        .child(copy(t, "Rules", H1, t.ink))
+        .child(rule_tabs(s, t));
     if s.domain_tab {
         let clause = |i: Icon, word: &str| {
             row()
@@ -808,7 +832,7 @@ fn rules(s: &State, t: Tone) -> El {
                 .fill(t.layer)
                 .radius(6.)
                 .child(glyph(i, 17., t.accent))
-                .child(txt(word, SMALL, t.ink))
+                .child(copy(t, word, SMALL, t.ink))
         };
         return p
             .child(
@@ -817,13 +841,14 @@ fn rules(s: &State, t: Tone) -> El {
                     .gap(6.)
                     .center_y()
                     .child(clause(Icon::App, "App"))
-                    .child(txt("+", BODY, t.muted))
+                    .child(copy(t, "+", BODY, t.muted))
                     .child(clause(Icon::Rules, "Domain"))
                     .child(glyph(Icon::Arrow, 16., t.muted))
                     .child(clause(Icon::Split, "Route")),
             )
             .child(
-                txt(
+                copy(
+                    t,
                     "Combined application and domain rules are unavailable in this build.",
                     BODY,
                     t.muted,
@@ -843,9 +868,9 @@ fn rules(s: &State, t: Tone) -> El {
                 .child(
                     text_input(&s.search, BODY)
                         .key("app-search")
-                        .label("Search applications")
+                        .label(t.lang.text("Search applications"))
                         .color(t.ink)
-                        .placeholder("Search applications", t.muted)
+                        .placeholder(t.lang.text("Search applications"), t.muted)
                         .on_edit(|s: &mut State| &mut s.search)
                         .grow(1.)
                         .min_w(0.)
@@ -906,14 +931,14 @@ fn rules(s: &State, t: Tone) -> El {
         n += 1;
     }
     if n == 0 {
-        list = list.child(txt("No matching applications.", SMALL, t.muted));
+        list = list.child(copy(t, "No matching applications.", SMALL, t.muted));
     }
     p.child(list)
 }
 fn choose_app(_: &mut State, tx: &mut Tx) {
     tx.open_file(
         FileDialogOptions {
-            title: "Select an application".into(),
+            title: Locale::system().text("Select an application").into(),
             ..FileDialogOptions::default()
         },
         |s: &mut State, outcome, _| match outcome {
@@ -974,7 +999,8 @@ fn app_row(s: &State, t: Tone, a: &Application) -> El {
         .radius(7.)
         .child(icon_tile(app_icon(&name), 30., t, false))
         .child(txt(name, EMPH, t.ink).min_w(0.).grow(1.).truncate_fade())
-        .child(txt(
+        .child(copy(
+            t,
             if a.running { "Running" } else { "Not running" },
             SMALL,
             t.muted,
@@ -1001,7 +1027,7 @@ fn app_row(s: &State, t: Tone, a: &Application) -> El {
 }
 fn activity(s: &State, t: Tone) -> El {
     let top = page()
-        .child(txt("Connections & logs", H1, t.ink))
+        .child(copy(t, "Connections & logs", H1, t.ink))
         .child(
             row()
                 .gap(7.)
@@ -1028,7 +1054,8 @@ fn activity(s: &State, t: Tone) -> El {
     if s.log_tab {
         let mut list = col().w_full().gap(6.);
         if s.log.is_empty() {
-            list = list.child(txt(
+            list = list.child(copy(
+                t,
                 "No desktop events recorded in this session.",
                 BODY,
                 t.muted,
@@ -1040,7 +1067,7 @@ fn activity(s: &State, t: Tone) -> El {
                     .gap(8.)
                     .center_y()
                     .child(dot(t.dim))
-                    .child(txt(*event, SMALL, t.muted)),
+                    .child(copy(t, *event, SMALL, t.muted)),
             );
         }
         top.child(list)
@@ -1049,13 +1076,14 @@ fn activity(s: &State, t: Tone) -> El {
             row()
                 .w_full()
                 .gap(10.)
-                .child(txt("Application", SMALL, t.muted).grow(1.))
-                .child(txt("Destination", SMALL, t.muted).grow(1.))
-                .child(txt("Rule", SMALL, t.muted).grow(1.))
-                .child(txt("Exit", SMALL, t.muted).grow(1.)),
+                .child(copy(t, "Application", SMALL, t.muted).grow(1.))
+                .child(copy(t, "Destination", SMALL, t.muted).grow(1.))
+                .child(copy(t, "Rule", SMALL, t.muted).grow(1.))
+                .child(copy(t, "Exit", SMALL, t.muted).grow(1.)),
         )
         .child(line(t))
-        .child(txt(
+        .child(copy(
+            t,
             "No connection data from the routing backend.",
             BODY,
             t.muted,
@@ -1067,7 +1095,7 @@ fn settings(s: &State, t: Tone) -> El {
         SettingsSection::Updates => super::updates_panel::view(s, t),
         _ => col()
             .gap(9.)
-            .child(txt("Local diagnostics", H2, t.ink))
+            .child(copy(t, "Local diagnostics", H2, t.ink))
             .child(button(
                 "diagnostics-refresh",
                 "Check status",
@@ -1079,7 +1107,7 @@ fn settings(s: &State, t: Tone) -> El {
             )),
     };
     page()
-        .child(txt("Settings", H1, t.ink))
+        .child(copy(t, "Settings", H1, t.ink))
         .child(
             row()
                 .gap(7.)
@@ -1104,4 +1132,56 @@ fn settings(s: &State, t: Tone) -> El {
         )
         .child(line(t))
         .child(content)
+        .child(line(t))
+        .child(
+            row()
+                .gap(9.)
+                .center_y()
+                .child(copy(t, "Language", EMPH, t.ink).grow(1.))
+                .child(copy(t, "Follow system", SMALL, t.muted)),
+        )
+        .child(
+            row()
+                .gap(9.)
+                .center_y()
+                .child(copy(t, "Appearance", EMPH, t.ink).grow(1.))
+                .child(copy(t, "Follow system", SMALL, t.muted)),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn view_tracks_rune_os_appearance_and_language() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut rt = rune::Runtime::new(
+            seen.clone(),
+            |seen: &Rc<RefCell<Vec<_>>>, cx| {
+                let tone = Tone::system(cx);
+                seen.borrow_mut().push((tone.lang, tone.base));
+                el()
+            },
+            (900.0, 620.0),
+            rune::Env::default(),
+        );
+        rt.set_languages(["zh-CN", "en-US"]);
+        rt.set_system_dark(false);
+        rt.frame(0.0);
+        rt.set_languages(["en-US", "zh-CN"]);
+        rt.set_system_dark(true);
+        rt.frame(0.1);
+        assert_eq!(
+            *seen.borrow(),
+            [
+                (
+                    Locale::SimplifiedChinese,
+                    Tone::new(false, Locale::SimplifiedChinese).base
+                ),
+                (Locale::English, Tone::new(true, Locale::English).base),
+            ]
+        );
+    }
 }

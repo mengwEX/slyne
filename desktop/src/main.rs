@@ -4,9 +4,11 @@
 mod brand;
 mod cli;
 mod icons;
+mod locale;
 mod ui;
 mod updates_panel;
 use cli::{Application, Call, Cli, NodeSelection, Reply, Source};
+use locale::Locale;
 use rune::{
     App, AppHandle, AppSpec, CloseResponse, FileDialogOptions, QuitResponse, SecretInput, Tray,
     TrayEvent, TrayItem, TraySpec, Tx,
@@ -147,7 +149,7 @@ impl State {
     fn import_file(&mut self, tx: &mut Tx) {
         tx.open_file(
             FileDialogOptions {
-                title: "Import a Relay subscription".into(),
+                title: Locale::system().text("Import a Relay subscription").into(),
                 ..FileDialogOptions::default()
             }
             .add_to_recent(false),
@@ -184,7 +186,7 @@ impl State {
         });
         tx.open_file(
             FileDialogOptions {
-                title: "Choose a subscription file".into(),
+                title: Locale::system().text("Choose a subscription file").into(),
                 ..FileDialogOptions::default()
             }
             .add_to_recent(false),
@@ -362,6 +364,8 @@ fn main() {
     } else {
         ("io.relayrs.desktop", "Relay RS")
     };
+    let lang = Locale::system();
+    let app_name = lang.text(app_name);
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let config = args
         .windows(2)
@@ -515,9 +519,9 @@ fn main() {
         TraySpec::new(app_id, app_name, brand::tray_icon())
             .tooltip(app_name)
             .menu(vec![
-                TrayItem::action("open", "Open Relay RS"),
+                TrayItem::action("open", lang.text("Open Relay RS")),
                 TrayItem::Separator,
-                TrayItem::action("quit", "Stop routing and quit"),
+                TrayItem::action("quit", lang.text("Stop routing and quit")),
             ]),
         move |event| match event {
             TrayEvent::Activate { token } => {

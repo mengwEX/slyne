@@ -7,6 +7,7 @@ launched. The UI calls the actual adjacent CLI with a temporary absolute config.
 Rune represents user actions and native file-dialog results via its replay events.
 """
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -45,7 +46,7 @@ def run_test(gui, cli, root):
             desktop, "--config", config, "--ui-test-companion", "--realtime",
             "--script", script, "--tree", tree, "--snap", root / (name + ".png"),
             "--at", str(seconds), "--scale", "1"
-        ], check=True, timeout=20)
+        ], check=True, timeout=20, env={**os.environ, "LANGUAGE": "en_US", "LANG": "C.UTF-8"})
         return tree.read_text()
 
     def tap(t, key):

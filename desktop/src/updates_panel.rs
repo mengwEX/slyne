@@ -7,14 +7,21 @@ pub(super) fn view(_: &State, t: Tone) -> El {
     col()
         .gap(7.)
         .child(
-            text(concat!("Installed version ", env!("CARGO_PKG_VERSION")))
-                .font(TextStyle::new(13., 640.))
-                .color(t.ink),
+            text(format!(
+                "{} {}",
+                t.lang.text("Installed version"),
+                env!("CARGO_PKG_VERSION")
+            ))
+            .font(TextStyle::new(13., 640.))
+            .color(t.ink),
         )
         .child(
-            text("Update checks are not available in this build.")
-                .font(TextStyle::new(13., 450.))
-                .color(t.muted)
-                .wrap(),
+            text(
+                t.lang
+                    .text("Update checks are not available in this build."),
+            )
+            .font(TextStyle::new(13., 450.))
+            .color(t.muted)
+            .wrap(),
         )
 }
