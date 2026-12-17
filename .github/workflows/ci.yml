@@ -1,21 +1,100 @@
-name: CI
+name: CI and installers
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  test:
+  packages:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        include:
+          - os: windows-latest
+            name: windows-x64
+          - os: macos-latest
+            name: macos-universal
+          - os: ubuntu-22.04
+            name: linux-amd64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
       - run: cargo +stable test --locked
-      - run: cargo +stable build --locked --release
-      - uses: actions/upload-artifact@v4
+      - name: Get package version
+        id: version
+        shell: bash
+        run: |
+          version=$(cargo +stable metadata --no-deps --format-version=1 | python -c 'import json,sys;print(json.load(sys.stdin)["packages"][0]["version"])')
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Windows x64 MSI and portable binary
         if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --tool-path .wix wix --version 5.0.2
+          if ($LASTEXITCODE) { throw 'WiX installation failed' }
+          cargo +stable build --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Windows build failed' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $exe = (Resolve-Path target/x86_64-pc-windows-msvc/release/relay-rs.exe).Path
+          $msi = Join-Path $PWD "dist/relay-rs-$env:VERSION-windows-x64.msi"
+          & ./.wix/wix.exe build -arch x64 -d "Version=$env:VERSION" -d "Payload=$exe" -o $msi packaging/relay.wxs
+          if ($LASTEXITCODE) { throw 'MSI build failed' }
+          $install = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /l*v install.log" -PassThru -Wait
+          if ($install.ExitCode -ne 0) { Get-Content install.log -Tail 65; throw "MSI install exit $($install.ExitCode)" }
+          $installed = Join-Path $env:LOCALAPPDATA 'Relay RS\relay-rs.exe'
+          try {
+            if ((& $installed --version) -ne "relay-rs $env:VERSION") { throw 'Installed version mismatch' }
+            & $installed --config init-smoke.toml init
+            if ($LASTEXITCODE -or !(Test-Path init-smoke.toml)) { throw 'Config initialization failed' }
+            & $installed --config init-smoke.toml init
+            if (!$LASTEXITCODE) { throw 'Init unexpectedly overwrote an existing file' }
+          } finally {
+            $remove = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -PassThru -Wait
+            if ($remove.ExitCode -ne 0 -or (Test-Path $installed)) { throw 'MSI uninstall failed' }
+          }
+          Compress-Archive -Path $exe, relay.example.toml -DestinationPath "dist/relay-rs-$env:VERSION-windows-x64-portable.zip"
+      - name: macOS universal PKG and portable binary
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist portable
+          rustup target add --toolchain stable aarch64-apple-darwin x86_64-apple-darwin
+          cargo +stable build --locked --release --target aarch64-apple-darwin
+          cargo +stable build --locked --release --target x86_64-apple-darwin
+          lipo -create target/{aarch64,x86_64}-apple-darwin/release/relay-rs -output portable/relay-rs
+          lipo -verify_arch arm64 x86_64 portable/relay-rs
+          packaging/macos.sh portable/relay-rs "$VERSION" "dist/relay-rs-$VERSION-macos-universal.pkg"
+          pkgutil --expand-full "dist/relay-rs-$VERSION-macos-universal.pkg" unpacked
+          extracted=$(find unpacked -type f -path '*/usr/local/bin/relay-rs' -print -quit)
+          test -n "$extracted"
+          test "$("$extracted" --version)" = "relay-rs $VERSION"
+          cp relay.example.toml portable/
+          tar -czf "dist/relay-rs-$VERSION-macos-universal-portable.tar.gz" -C portable relay-rs relay.example.toml
+      - name: Linux amd64 DEB and portable binary
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist portable
+          cargo +stable build --locked --release
+          deb="dist/relay-rs-$VERSION-linux-amd64.deb"
+          packaging/debian.sh target/release/relay-rs "$VERSION" "$deb"
+          sudo dpkg -i "$deb"
+          test "$(relay-rs --version)" = "relay-rs $VERSION"
+          sudo dpkg -r relay-rs
+          test ! -e /usr/bin/relay-rs
+          cp target/release/relay-rs relay.example.toml portable/
+          tar -czf "dist/relay-rs-$VERSION-linux-amd64-portable.tar.gz" -C portable relay-rs relay.example.toml
+      - name: Upload installers and portable archives
+        uses: actions/upload-artifact@v4
         with:
-          name: relay-rs-windows
-          path: target/release/relay-rs.exe
+          name: relay-rs-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error

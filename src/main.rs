@@ -28,6 +28,8 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Create an example config without overwriting an existing file.
+    Init,
     /// Validate the subscription, compiled rules, and Mihomo configuration without changing networking.
     Check {
         #[arg(long)]
@@ -51,8 +53,19 @@ fn main() {
     }
 }
 fn execute(args: Args) -> Result<()> {
+    if matches!(args.cmd, Cmd::Init) {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&args.config)
+            .context("无法创建配置；已有文件不会被覆盖")?;
+        file.write_all(include_bytes!("../relay.example.toml"))?;
+        println!("已创建 {}。请先配置 Mihomo 和订阅。", args.config.display());
+        return Ok(());
+    }
     let file = std::fs::read_to_string(&args.config)
-        .context("未读取到 relay.toml；先复制 relay.example.toml")?;
+        .context("未读取到 relay.toml；先运行 relay-rs init")?;
     let settings: Settings = toml::from_str(&file)
         .map_err(|_| anyhow::anyhow!("relay.toml 无法解析，请检查键名、引号和数组"))?;
     let socket = SocketAddrV4::new(Ipv4Addr::LOCALHOST, settings.port);

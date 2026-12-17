@@ -1,6 +1,7 @@
 # Copy to relay.toml. The real configuration is ignored by Git.
 # On Windows use a forward-slash path or a TOML single-quoted path.
-core = 'C:\tools\mihomo.exe'
+core = 'mihomo'
+# Windows 示例：core = 'C:\tools\mihomo.exe'
 port = 17891
 select_node = 1
 

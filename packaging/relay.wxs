@@ -1,0 +1,23 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Relay RS" Manufacturer="Meng Wang"
+           Version="$(var.Version)" UpgradeCode="baa7ba5b-8e28-4f8b-89e4-cc9293212f0f"
+           Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Relay RS is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Relay RS">
+        <Component Id="RelayCommand" Guid="b228f6dd-c9e9-4316-873f-9bb9e2ce54e1">
+          <File Id="RelayExe" Source="$(var.Payload)" />
+          <RegistryValue Root="HKCU" Key="Software\RelayRS" Name="InstallFolder"
+                         Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+          <Environment Id="RelayPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last"
+                       Action="set" System="no" Permanent="no"/>
+          <RemoveFolder Id="RemoveRelayDir" On="uninstall" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Relay" Title="Relay RS">
+      <ComponentRef Id="RelayCommand" />
+    </Feature>
+  </Package>
+</Wix>
