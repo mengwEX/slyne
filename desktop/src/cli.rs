@@ -49,6 +49,17 @@ pub struct Reply {
     pub subscription_configured: bool,
     pub sources: Option<Vec<Source>>,
     pub selection: Option<NodeSelection>,
+    pub schema: Option<u8>,
+    pub scope: Option<String>,
+    pub state: Option<crate::telemetry::State>,
+    #[serde(default)]
+    pub live: bool,
+    pub rate: Option<crate::telemetry::Rate>,
+    pub connection_count: Option<usize>,
+    #[serde(default)]
+    pub connections: Vec<crate::telemetry::Connection>,
+    #[serde(default)]
+    pub events: Vec<crate::telemetry::EngineEvent>,
 }
 
 impl Reply {

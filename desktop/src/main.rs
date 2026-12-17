@@ -5,6 +5,7 @@ mod brand;
 mod cli;
 mod icons;
 mod locale;
+mod telemetry;
 mod ui;
 mod updates_panel;
 use cli::{Application, Call, Cli, NodeSelection, Reply, Source};
@@ -13,7 +14,7 @@ use rune::{
     App, AppHandle, AppSpec, CloseResponse, FileDialogOptions, QuitResponse, SecretInput, Tray,
     TrayEvent, TrayItem, TraySpec, Tx,
 };
-use std::{path::PathBuf, sync::mpsc, thread};
+use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -42,6 +43,12 @@ struct State {
     domain_tab: bool,
     log_tab: bool,
     log: Vec<&'static str>,
+    engine_log: Vec<telemetry::EngineEvent>,
+    traffic: Option<Reply>,
+    telemetry_state: Option<telemetry::State>,
+    telemetry_in_flight: bool,
+    telemetry_scheduled: bool,
+    foreground: bool,
     app: Option<AppHandle<Self>>,
     cli: Option<Cli>,
     tray_ready: bool,
@@ -70,6 +77,12 @@ impl Default for State {
             domain_tab: false,
             log_tab: false,
             log: vec![],
+            engine_log: vec![],
+            traffic: None,
+            telemetry_state: None,
+            telemetry_in_flight: false,
+            telemetry_scheduled: false,
+            foreground: false,
             app: None,
             cli: None,
             tray_ready: false,
@@ -116,6 +129,104 @@ impl State {
 
     fn refresh(&mut self) {
         self.dispatch(Job::Refresh, Call::plain("status"));
+        self.poll_telemetry();
+    }
+
+    fn open_screen(&mut self, to: Screen) {
+        if self.screen != to {
+            self.screen = to;
+            self.traffic = None;
+            self.telemetry_state = None;
+            self.subscription = SecretInput::new("");
+            self.message = "";
+            self.poll_telemetry();
+        }
+    }
+
+    fn open_activity_tab(&mut self, logs: bool) {
+        if self.log_tab != logs {
+            self.log_tab = logs;
+            self.telemetry_state = None;
+            self.poll_telemetry();
+        }
+    }
+
+    fn telemetry_panel(&self) -> Option<telemetry::Panel> {
+        if !self.foreground {
+            return None;
+        }
+        match self.screen {
+            Screen::Overview => Some(telemetry::Panel::Traffic),
+            Screen::Activity if self.log_tab => Some(telemetry::Panel::EngineLog),
+            Screen::Activity => Some(telemetry::Panel::Traffic),
+            _ => None,
+        }
+    }
+
+    fn set_foreground(&mut self, visible: bool) {
+        self.foreground = visible;
+        if visible {
+            self.poll_telemetry();
+        } else {
+            self.traffic = None;
+            self.telemetry_state = None;
+        }
+    }
+
+    fn poll_telemetry(&mut self) {
+        if self.telemetry_in_flight || self.telemetry_scheduled {
+            return;
+        }
+        let (Some(panel), Some(app), Some(cli)) =
+            (self.telemetry_panel(), self.app.clone(), self.cli.clone())
+        else {
+            return;
+        };
+        self.telemetry_in_flight = true;
+        thread::spawn(move || {
+            let request = match panel {
+                telemetry::Panel::Traffic => "diagnostics",
+                telemetry::Panel::EngineLog => "diagnostic-logs",
+            };
+            let result = cli.call(Call::plain(request)).ok();
+            let runner = app.clone();
+            app.update(move |s, _| {
+                s.telemetry_in_flight = false;
+                if s.telemetry_panel() != Some(panel) {
+                    s.poll_telemetry();
+                    return;
+                }
+                let state = result
+                    .as_ref()
+                    .map(telemetry::state)
+                    .unwrap_or(telemetry::State::Unavailable);
+                s.telemetry_state = Some(state);
+                if state == telemetry::State::Observed {
+                    match panel {
+                        telemetry::Panel::Traffic => s.traffic = result,
+                        telemetry::Panel::EngineLog => {
+                            if let Some(reply) = result {
+                                s.engine_log.extend(reply.events.into_iter().take(24));
+                                if s.engine_log.len() > 72 {
+                                    s.engine_log.drain(..s.engine_log.len() - 72);
+                                }
+                            }
+                        }
+                    }
+                    s.telemetry_scheduled = true;
+                    thread::spawn(move || {
+                        // At most one outstanding request, no child process while hidden.
+                        thread::sleep(Duration::from_secs(2));
+                        runner.update(|s, _| {
+                            s.telemetry_scheduled = false;
+                            s.poll_telemetry();
+                        });
+                    });
+                } else {
+                    s.traffic = None;
+                }
+            });
+        });
     }
 
     fn choose_source(&mut self, source: &str) {
@@ -471,7 +582,9 @@ fn main() {
         min_size: Some((675.0, 480.0)),
         ..AppSpec::new(app_name, (900.0, 620.0), State::default, ui::view)
     })
+    .on_visibility(|s, visible, _| s.set_foreground(visible))
     .on_close_request(|s, tx| {
+        s.set_foreground(false);
         if s.tray_ready {
             s.subscription = SecretInput::new("");
             // Closing releases the window; the process and the Relay service remain alive.
@@ -502,6 +615,7 @@ fn main() {
                     Ok(cli) => {
                         state.cli = Some(cli);
                         state.app = Some(handle);
+                        state.foreground = true;
                         state.refresh();
                     }
                     Err(err) => state.message = err,
@@ -563,6 +677,7 @@ fn main() {
                 Err(error) => s.message = error,
             }
             s.app = Some(handle);
+            s.foreground = true;
             if s.cli.is_some() {
                 s.refresh();
             }

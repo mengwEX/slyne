@@ -1,6 +1,7 @@
 use super::{AppFilter, Application, Call, Job, Screen, SettingsSection, State, brand};
 use crate::icons::{Icon, glyph};
 use crate::locale::Locale;
+use crate::telemetry::{self, State as TelemetryState};
 use rune::{
     Color, Cx, El, FileDialogOptions, ScrollSpec, TextStyle, Tx, col, el, row, secret_input, text,
     text_input,
@@ -183,13 +184,7 @@ fn nav_item(
     if !compact {
         item = item.child(txt(label, EMPH, if current { t.ink } else { t.muted }));
     }
-    item.on_press(move |s: &mut State| {
-        if s.screen != to {
-            s.screen = to;
-            s.subscription = rune::SecretInput::new("");
-            s.message = "";
-        }
-    })
+    item.on_press(move |s: &mut State| s.open_screen(to))
 }
 fn navigation(s: &State, t: Tone, compact: bool) -> El {
     let mut identity = row()
@@ -300,8 +295,8 @@ fn overview(s: &State, t: Tone) -> El {
         Live::On => ("Routing on", "Relay is accepting eligible new connections."),
         Live::Off => ("Routing off", "No traffic is being routed through Relay."),
         Live::Unavailable => (
-            "Routing unavailable",
-            "This build saves setup but cannot route traffic.",
+            "App routing unavailable",
+            "This build does not take over app traffic.",
         ),
         Live::Reading => ("Checking Relay", "Waiting for the local companion."),
         Live::Unknown => (
@@ -355,7 +350,7 @@ fn overview(s: &State, t: Tone) -> El {
             t,
             true,
             true,
-            |s, _| s.screen = Screen::Sources,
+            |s, _| s.open_screen(Screen::Sources),
         )
     } else {
         button(
@@ -401,7 +396,13 @@ fn overview(s: &State, t: Tone) -> El {
                     t,
                     Icon::Split,
                     "Relay",
-                    if on { "Engine ready" } else { "Not routing" },
+                    if on {
+                        "Engine ready"
+                    } else if s.traffic.is_some() {
+                        "Local listener observed"
+                    } else {
+                        "Not routing"
+                    },
                     true,
                 ))
                 .child(rail(t, false))
@@ -418,7 +419,7 @@ fn overview(s: &State, t: Tone) -> El {
                 )),
         )
         .child(copy(t, hint, SMALL, t.muted).wrap());
-    let meter = |ico: Icon, label: &str| {
+    let meter = |ico: Icon, label: &str, value: Option<u64>| {
         row()
             .grow(1.)
             .min_w(0.)
@@ -430,7 +431,13 @@ fn overview(s: &State, t: Tone) -> El {
                 col()
                     .gap(2.)
                     .child(copy(t, label, SMALL, t.muted))
-                    .child(copy(t, "—", RATE, t.ink)),
+                    .child(txt(
+                        value
+                            .map(|v| format!("{}/s", telemetry::bytes(v)))
+                            .unwrap_or_else(|| "—".into()),
+                        RATE,
+                        t.ink,
+                    )),
             )
     };
     let transfer = col()
@@ -442,8 +449,22 @@ fn overview(s: &State, t: Tone) -> El {
             row()
                 .w_full()
                 .gap(8.)
-                .child(meter(Icon::Down, "Download"))
-                .child(meter(Icon::Up, "Upload")),
+                .child(meter(
+                    Icon::Down,
+                    "Download",
+                    s.traffic
+                        .as_ref()
+                        .and_then(|r| r.rate.as_ref())
+                        .map(|r| r.download_bps),
+                ))
+                .child(meter(
+                    Icon::Up,
+                    "Upload",
+                    s.traffic
+                        .as_ref()
+                        .and_then(|r| r.rate.as_ref())
+                        .map(|r| r.upload_bps),
+                )),
         );
     let connections = row()
         .w_full()
@@ -464,7 +485,7 @@ fn overview(s: &State, t: Tone) -> El {
             t,
             true,
             false,
-            |s, _| s.screen = Screen::Activity,
+            |s, _| s.open_screen(Screen::Activity),
         ));
     page()
         .child(header)
@@ -1038,7 +1059,7 @@ fn activity(s: &State, t: Tone) -> El {
                     t,
                     true,
                     !s.log_tab,
-                    |s, _| s.log_tab = false,
+                    |s, _| s.open_activity_tab(false),
                 ))
                 .child(button(
                     "activity-logs",
@@ -1047,12 +1068,68 @@ fn activity(s: &State, t: Tone) -> El {
                     t,
                     true,
                     s.log_tab,
-                    |s, _| s.log_tab = true,
+                    |s, _| s.open_activity_tab(true),
                 )),
         )
         .child(line(t));
+    let status = match s.telemetry_state {
+        Some(TelemetryState::Observed) => "Local Relay listener only",
+        Some(TelemetryState::NotEnabled) => "Engine diagnostics are not enabled.",
+        Some(TelemetryState::Stopped) => "The local Relay listener has stopped.",
+        Some(TelemetryState::Unavailable) => "No verified local listener data.",
+        None => "Waiting for local listener diagnostics.",
+    };
+    let top = top.child(
+        row()
+            .center_y()
+            .gap(10.)
+            .child(copy(t, status, SMALL, t.muted).grow(1.).wrap())
+            .child(button(
+                "refresh-diagnostics",
+                "Refresh",
+                Some(Icon::Sync),
+                t,
+                !s.telemetry_in_flight && !s.telemetry_scheduled,
+                false,
+                |s, _| s.poll_telemetry(),
+            )),
+    );
     if s.log_tab {
-        let mut list = col().w_full().gap(6.);
+        let mut list = col()
+            .gap(7.)
+            .child(copy(t, "Engine samples", EMPH, t.ink))
+            .child(copy(
+                t,
+                "Only recent redacted events, not historical logs.",
+                SMALL,
+                t.muted,
+            ));
+        if s.engine_log.is_empty() {
+            list = list.child(copy(t, "No engine events sampled.", BODY, t.muted));
+        }
+        for event in s.engine_log.iter().rev() {
+            let level = match event.level.as_str() {
+                "info" => "Info",
+                "warning" => "Warning",
+                "error" => "Error",
+                _ => "Unknown",
+            };
+            let description = match event.kind.as_str() {
+                "tcp_route_observed" => "TCP route observed",
+                "udp_route_observed" => "UDP route observed",
+                _ => "Engine message redacted",
+            };
+            list = list.child(
+                row()
+                    .gap(8.)
+                    .center_y()
+                    .child(copy(t, level, SMALL, t.accent).w(70.))
+                    .child(copy(t, description, BODY, t.ink)),
+            );
+        }
+        list = list
+            .child(line(t))
+            .child(copy(t, "Desktop session", EMPH, t.ink));
         if s.log.is_empty() {
             list = list.child(copy(
                 t,
@@ -1067,29 +1144,73 @@ fn activity(s: &State, t: Tone) -> El {
                     .gap(8.)
                     .center_y()
                     .child(dot(t.dim))
-                    .child(copy(t, *event, SMALL, t.muted)),
+                    .child(copy(t, event, SMALL, t.muted)),
             );
         }
         top.child(list)
     } else {
-        top.child(
-            row()
-                .w_full()
-                .gap(10.)
-                .child(copy(t, "Application", SMALL, t.muted).grow(1.))
-                .child(copy(t, "Destination", SMALL, t.muted).grow(1.))
-                .child(copy(t, "Rule", SMALL, t.muted).grow(1.))
-                .child(copy(t, "Exit", SMALL, t.muted).grow(1.)),
-        )
-        .child(line(t))
-        .child(copy(
-            t,
-            "No connection data from the routing backend.",
-            BODY,
-            t.muted,
-        ))
+        let Some(traffic) = &s.traffic else {
+            return top;
+        };
+        let column = |label: &str| copy(t, label, SMALL, t.muted).grow(1.).min_w(0.);
+        let mut table = col()
+            .gap(9.)
+            .child(
+                row()
+                    .w_full()
+                    .gap(10.)
+                    .child(column("Route"))
+                    .child(column("Rule"))
+                    .child(column("Uploaded"))
+                    .child(column("Downloaded")),
+            )
+            .child(line(t));
+        for connection in &traffic.connections {
+            let route = match connection.route.as_str() {
+                "direct" => "Direct",
+                "upstream" => "Proxy",
+                _ => "Unknown",
+            };
+            let rule = match connection.rule.as_str() {
+                "domain" => "Domain",
+                "domain_suffix" => "Domain suffix",
+                "cidr" => "IP range",
+                "geo" => "Region",
+                "default" => "Default",
+                _ => "Unknown",
+            };
+            table = table.child(
+                row()
+                    .w_full()
+                    .gap(10.)
+                    .child(copy(t, route, EMPH, t.ink).grow(1.).min_w(0.))
+                    .child(copy(t, rule, BODY, t.muted).grow(1.).min_w(0.))
+                    .child(
+                        txt(telemetry::bytes(connection.upload_bytes), BODY, t.ink)
+                            .grow(1.)
+                            .min_w(0.),
+                    )
+                    .child(
+                        txt(telemetry::bytes(connection.download_bytes), BODY, t.ink)
+                            .grow(1.)
+                            .min_w(0.),
+                    ),
+            );
+        }
+        if traffic.connection_count == Some(0) {
+            table = table.child(copy(t, "No open connections in Relay.", BODY, t.muted));
+        }
+        if let Some(count) = traffic
+            .connection_count
+            .filter(|count| *count > traffic.connections.len())
+        {
+            let cap = format!("{} / {count}", traffic.connections.len());
+            table = table.child(txt(cap, SMALL, t.muted));
+        }
+        top.child(table)
     }
 }
+
 fn settings(s: &State, t: Tone) -> El {
     let content = match s.section {
         SettingsSection::Updates => super::updates_panel::view(s, t),
