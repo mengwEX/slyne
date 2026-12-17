@@ -4,15 +4,17 @@ install anything on a workstation, enable OS-wide interception, sign/distribute
 new installers, or replace the native UI. Use the desktop's **same explicit**
 `--config` path for every command. To try with disposable inputs:
 
-1. `desktop source-import` accepts a local source export plus stable source ID and label
+1. `desktop source-import` accepts a local source export or direct HTTPS subscription plus stable source ID and label
    as JSON on stdin. `desktop sources` returns sources and opaque source-local node IDs;
    `desktop node-select` saves a source ID + node ID. A saved preference takes effect on
    the **next engine launch**. Loss of the selected node fails closed rather than
    substituting a same-named node/other source/direct path.
-2. `desktop source-allowance` accepts the source's local provider metadata as JSON
-   on stdin (see [fields](provider-allowance.md)). This is opt-in **local import**,
-   not an automatic query to a real provider. Missing is unknown, zero can be
-   exhausted, and there is no inference from Relay traffic counters.
+2. `desktop source-refresh` obtains nodes and any provider-reported quota/expiry
+   from one explicitly requested HTTPS response. Its address is supplied on stdin
+   each time and is not remembered or polled. `desktop source-allowance` still
+   accepts an offline metadata export. [Missing fields](provider-allowance.md)
+   remain unknown, genuine zero can mean exhausted, and neither is inferred from
+   traffic counters.
 3. [Browser profiles](browser-domain-routing.md) use exact and label-boundary suffix
    domain rules. `desktop browser-profiles` lists policies; `desktop browser-profile-save`
    edits one policy at its known revision, without overriding another writer.
@@ -60,3 +62,10 @@ the direct request does not affect Relay counters; the proxy request is observed
 and uses the selected exit. When that exit refuses, there is no alternate source
 or direct fallback, and direct traffic still works. Shutdown clears the
 observation state and the provider quota remains unchanged.
+
+
+The Rust suite also serves a controlled TLS endpoint on loopback. An in-memory
+test-only trust anchor validates the actual request, header/body parsing,
+atomic persistence and concurrent refresh. The normal production trust store
+rejects that temporary issuer; no bypass switch is exposed. These tests use no
+live customer account or external subscription service.

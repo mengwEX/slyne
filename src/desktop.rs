@@ -27,8 +27,10 @@ pub enum Action {
     /// Import a subscription. Reads {"source":"..."} from stdin.
     Import,
     Sources,
-    /// Add/refresh a source. stdin: {source_id,label,source} (local file).
+    /// Add/refresh one source from a local file or HTTPS URL on stdin; never save the URL.
     SourceImport,
+    /// Refresh a previously saved source. stdin: {source_id,source:<HTTPS URL>}.
+    SourceRefresh,
     /// Choose an exit. stdin: {source_id,node_id}.
     NodeSelect,
     /// Import an optional local provider metadata export. stdin: {source_id,metadata_file}.
@@ -116,7 +118,7 @@ fn read_input_limit<T: serde::de::DeserializeOwned>(limit: u64) -> Result<T> {
     serde_json::from_slice(&data).map_err(|_| anyhow::anyhow!("命令输入不是有效的 JSON"))
 }
 
-fn read_settings(path: &Path) -> Result<toml::Table> {
+pub(crate) fn read_settings(path: &Path) -> Result<toml::Table> {
     match fs::read_to_string(path) {
         Ok(s) => s.parse().map_err(|_| anyhow::anyhow!("配置无法解析")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(toml::Table::new()),
@@ -218,6 +220,7 @@ fn run(action: Action, path: &Path) -> Result<Value> {
         Action::SourceAllowance => crate::sources::import_allowance(path, read_input()?),
         Action::Sources => crate::sources::list(path),
         Action::SourceImport => crate::sources::import(path, read_input()?),
+        Action::SourceRefresh => crate::sources::refresh(path, read_input()?),
         Action::NodeSelect => crate::sources::select(path, read_input()?),
         Action::Diagnostics => Ok(crate::diagnostics::sample(path, false)),
         Action::DiagnosticLogs => Ok(crate::diagnostics::sample(path, true)),

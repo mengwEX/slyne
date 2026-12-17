@@ -140,6 +140,19 @@ fn parse(raw: &str) -> Report {
         _ => None,
     })
 }
+/// Deliberately retain no raw HTTP header, extra fields or URL. A successful
+/// response with absent/ambiguous/oversized metadata is an observation of unknown.
+pub(crate) fn from_response(headers: &reqwest::header::HeaderMap) -> Report {
+    let mut values = headers.get_all("subscription-userinfo").iter();
+    let Some(value) = values.next() else { return from_fields(|_| None); };
+    if values.next().is_some() || value.as_bytes().len() as u64 > MAX {
+        return from_fields(|_| None);
+    }
+    match value.to_str() {
+        Ok(data) => parse(&format!("Subscription-Userinfo:{data}")),
+        Err(_) => from_fields(|_| None),
+    }
+}
 pub fn read(path: &Path) -> Result<Report> {
     ensure!(
         crate::sources::local_file(path) && path.is_file(),

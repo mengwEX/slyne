@@ -252,3 +252,23 @@ fn provider_allowance_is_independent_redacted_and_preserved_across_node_refresh(
     );
     assert!(invalid["selection"].is_null());
 }
+
+#[test]
+fn explicit_provider_refresh_rejects_insecure_inputs_and_missing_source_without_a_network_call() {
+    let tmp=tempdir().unwrap();
+    let cfg=tmp.path().join("relay.toml");
+    // The reserved documentation domain should never be contacted for a missing source.
+    for (id,url,expected) in [
+        ("dev","http://sub.example.test/feed?token=secret-sentinel","source_requires_https"),
+        ("dev","https://sub.example.test/feed?token=secret-sentinel","source_not_found"),
+        ("invalid id","https://sub.example.test/feed?token=secret-sentinel","invalid_public_source_identity"),
+    ]{
+        let(ok,view)=desktop(&cfg,"source-refresh",Some(json!({"source_id":id,"source":url})));
+        assert!(!ok);assert_eq!(view["error"],expected);assert!(!view.to_string().contains("secret-sentinel"));
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(),0);
+    }
+    let(ok,view)=desktop(&cfg,"source-import",Some(json!({"source_id":"dev","label":"Dev","source":"https://user:secret-sentinel@sub.example.test/"})));
+    assert!(!ok);assert_eq!(view["error"],"source_requires_https_without_userinfo_or_fragment");
+    assert!(!view.to_string().contains("secret-sentinel"));
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(),0);
+}

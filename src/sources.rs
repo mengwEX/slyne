@@ -242,7 +242,12 @@ fn read_local_adapter(
         fs::File::open(source).map_err(|_| anyhow::anyhow!("source_file_unreadable"))?,
     )
     .map_err(|_| anyhow::anyhow!("source_file_unreadable_or_too_large"))?;
-    let raw = config::parse_subscription(&bytes)
+    parse_adapter(&bytes)
+}
+
+type Entries = Vec<(String, String, serde_yaml_ng::Value)>;
+fn parse_adapter(bytes: &[u8]) -> Result<(Entries, usize)> {
+    let raw = config::parse_subscription(bytes)
         .map_err(|_| anyhow::anyhow!("unsupported_source_format"))?;
     let mut out = Vec::new();
     let mut skipped = 0;
@@ -274,16 +279,143 @@ fn read_local_adapter(
     Ok((out, skipped))
 }
 
-pub fn import(profile: &Path, input: Import) -> Result<Value> {
-    let label = input.label.trim();
+fn validate(input: &Import) -> Result<()> {
     ensure!(
-        id_is_valid(&input.source_id) && public_label(label),
+        id_is_valid(&input.source_id) && public_label(input.label.trim()),
         "invalid_public_source_identity"
     );
+    Ok(())
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Refresh {
+    source_id: String,
+    source: String,
+}
+fn provider_client(profile: &Path) -> Result<reqwest::blocking::Client> {
+    let settings = crate::desktop::read_settings(profile)?;
+    let proxy = settings
+        .get("bootstrap_proxy")
+        .map(|v| {
+            v.as_str()
+                .ok_or_else(|| anyhow::anyhow!("invalid_source_download_proxy"))
+        })
+        .transpose()?;
+    config::subscription_transport(proxy)?
+        .build()
+        .map_err(|_| anyhow::anyhow!("provider_transport_unavailable"))
+}
+/// Refresh an existing source without repeating the label, inventing a provider
+/// address, storing its credential, or silently replacing a different source.
+pub fn refresh(profile: &Path, input: Refresh) -> Result<Value> {
+    ensure!(
+        id_is_valid(&input.source_id),
+        "invalid_public_source_identity"
+    );
+    ensure!(
+        input
+            .source
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://")),
+        "source_requires_https"
+    );
+    let client = provider_client(profile)?;
+    let item = Import {
+        source_id: input.source_id,
+        label: String::new(),
+        source: input.source,
+    };
+    sync_https(profile, item, &client, true)
+}
+
+fn source_stamp(source: Option<&Source>) -> Result<Option<[u8; 32]>> {
+    source
+        .map(|s| {
+            let stored =
+                serde_json::to_vec(s).map_err(|_| anyhow::anyhow!("invalid_source_store"))?;
+            Ok(digest::digest(&digest::SHA256, &stored)
+                .as_ref()
+                .try_into()
+                .expect("SHA256 length"))
+        })
+        .transpose()
+}
+/// Only an explicit URL supplied to this request is fetched; credentials/URL are
+/// never copied into the source store, diagnostic output, or log.
+pub fn import(profile: &Path, input: Import) -> Result<Value> {
+    validate(&input)?;
+    if input
+        .source
+        .get(..8)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+    {
+        let client = provider_client(profile)?;
+        return import_https(profile, input, &client);
+    }
+    ensure!(
+        !input.source.contains("://"),
+        "source_requires_https_or_absolute_local_file"
+    );
     let (entries, skipped) = read_local_adapter(Path::new(&input.source))?;
+    commit_snapshot(profile, input, entries, skipped, None)
+}
+fn import_https(
+    profile: &Path,
+    input: Import,
+    client: &reqwest::blocking::Client,
+) -> Result<Value> {
+    validate(&input)?;
+    sync_https(profile, input, client, false)
+}
+fn sync_https(
+    profile: &Path,
+    mut input: Import,
+    client: &reqwest::blocking::Client,
+    existing_only: bool,
+) -> Result<Value> {
+    // Capture only this source before I/O. A slow result must not overwrite a
+    // newer edit; other readers/writers are never blocked by the download.
+    let state = read(profile)?;
+    let previous = state.as_ref().and_then(|s| s.sources.get(&input.source_id));
+    if existing_only {
+        input.label = previous
+            .ok_or_else(|| anyhow::anyhow!("source_not_found"))?
+            .label
+            .clone();
+    }
+    let expected = source_stamp(previous)?;
+    drop(state);
+    let response = config::fetch_provider(client, &input.source)?;
+    let (entries, skipped) = parse_adapter(&response.bytes)?;
+    let id = input.source_id.clone();
+    let mut result = commit_snapshot(
+        profile,
+        input,
+        entries,
+        skipped,
+        Some((expected, response.allowance)),
+    )?;
+    result["refreshed_source_id"] = json!(id);
+    result["address_stored"] = json!(false);
+    Ok(result)
+}
+fn commit_snapshot(
+    profile: &Path,
+    input: Import,
+    entries: Entries,
+    skipped: usize,
+    remote: Option<(Option<[u8; 32]>, crate::allowance::Report)>,
+) -> Result<Value> {
+    let label = input.label.trim();
     let _lock = lock_settings(profile)?;
     let mut store = read(profile)?.unwrap_or_default();
     let former = store.sources.get(&input.source_id);
+    if let Some((expected, _)) = &remote {
+        ensure!(
+            source_stamp(former)? == *expected,
+            "source_changed_during_refresh"
+        );
+    }
     ensure!(
         former.is_some() || store.sources.len() < 32,
         "too_many_sources"
@@ -311,10 +443,13 @@ pub fn import(profile: &Path, input: Import) -> Result<Value> {
             config,
         });
     }
-    let allowance = store
+    let former_allowance = store
         .sources
         .remove(&input.source_id)
         .and_then(|s| s.allowance);
+    // Local node-only imports retain an explicit prior report. A fresh provider
+    // response always supplies a new report, even when it explicitly yields unknown.
+    let allowance = remote.map(|(_, report)| report).or(former_allowance);
     store.sources.insert(
         input.source_id,
         Source {
@@ -371,3 +506,7 @@ pub fn import_allowance(profile: &Path, input: AllowanceInput) -> Result<Value> 
     save(profile, &store)?;
     Ok(inventory(&store))
 }
+
+#[cfg(test)]
+#[path = "sources_https_tests.rs"]
+mod https_tests;

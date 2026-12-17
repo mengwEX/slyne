@@ -132,35 +132,40 @@ pub fn load_nodes(s: &Settings) -> Result<(Vec<Value>, usize)> {
     sanitize_nodes(all)
 }
 
-pub fn download_subscription(link: &str, bootstrap_proxy: Option<&str>) -> Result<Vec<u8>> {
-    let link = reqwest::Url::parse(link).map_err(|_| anyhow::anyhow!("订阅 URL 无效"))?;
-    ensure!(
-        link.scheme() == "https" && link.username().is_empty() && link.password().is_none(),
-        "订阅必须使用 HTTPS，且不应带 URL 用户名或密码"
-    );
+/// A per-request transport; no modification is made to the OS or other clients.
+/// Do not follow redirects carrying signed query strings, or log a provider URL.
+pub(crate) fn subscription_transport(bootstrap_proxy: Option<&str>) -> Result<reqwest::blocking::ClientBuilder> {
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent("Relay-RS/0.1")
+        .connect_timeout(Duration::from_secs(8))
+        .user_agent("Slyne")
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none());
     if let Some(proxy) = bootstrap_proxy {
-        builder = builder.proxy(
-            reqwest::Proxy::all(proxy).map_err(|_| anyhow::anyhow!("订阅下载代理地址无效"))?,
-        );
+        builder = builder.proxy(reqwest::Proxy::all(proxy).map_err(|_| anyhow::anyhow!("invalid_source_download_proxy"))?);
     }
-    let response = builder
-        .build()?
-        .get(link)
-        .send()
-        .map_err(|e| e.without_url())
-        .context("无法下载订阅")?;
-    ensure!(
-        response.status().is_success(),
-        "订阅返回 HTTP {}；请使用直接返回节点配置的订阅链接",
-        response.status()
-    );
-    read_bounded(response)
+    Ok(builder)
+}
+pub(crate) struct ProviderResponse {
+    pub bytes: Vec<u8>,
+    pub allowance: crate::allowance::Report,
+}
+pub(crate) fn fetch_provider(client: &reqwest::blocking::Client, url: &str) -> Result<ProviderResponse> {
+    ensure!(url.len() <= 8192 && !url.chars().any(char::is_control), "invalid_provider_url");
+    let url = reqwest::Url::parse(url).map_err(|_| anyhow::anyhow!("invalid_provider_url"))?;
+    ensure!(url.scheme() == "https" && url.has_host() && url.username().is_empty()
+        && url.password().is_none() && url.fragment().is_none(), "source_requires_https_without_userinfo_or_fragment");
+    let response = client.get(url).send().map_err(|_| anyhow::anyhow!("provider_request_failed"))?;
+    ensure!(response.status().is_success(), "provider_http_error_{}", response.status().as_u16());
+    ensure!(response.content_length().is_none_or(|n| n <= MAX_BYTES), "provider_body_too_large");
+    let allowance = crate::allowance::from_response(response.headers());
+    let bytes = read_bounded(response).map_err(|_| anyhow::anyhow!("provider_body_unreadable_or_too_large"))?;
+    Ok(ProviderResponse { bytes, allowance })
+}
+pub fn download_subscription(link: &str, bootstrap_proxy: Option<&str>) -> Result<Vec<u8>> {
+    let client = subscription_transport(bootstrap_proxy)?.build().map_err(|_| anyhow::anyhow!("provider_transport_unavailable"))?;
+    Ok(fetch_provider(&client, link)?.bytes)
 }
 
 pub fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
