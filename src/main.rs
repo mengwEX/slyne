@@ -1,5 +1,6 @@
 mod config;
 mod desktop;
+mod update;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};

@@ -25,6 +25,10 @@ pub struct Reply {
     #[serde(default)]
     pub mode: String,
     pub apps: Option<Vec<Application>>,
+    pub update_state: Option<String>,
+    pub current_version: Option<String>,
+    pub available_version: Option<String>,
+    pub staged_installer: Option<String>,
 }
 
 impl Reply {

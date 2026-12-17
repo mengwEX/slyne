@@ -3,7 +3,7 @@ on:
   pull_request:
     paths: ['desktop/**', 'packaging/*desktop*', 'src/**', 'tests/**', 'Cargo.*', '.github/workflows/desktop.yml']
   push:
-    branches: ['desktop-integration']
+    branches: ['desktop-integration', 'desktop-update-next']
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,7 +24,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $version = '0.2.0'
+          $version = ((cargo +stable metadata --locked --no-deps --format-version=1 --manifest-path desktop/Cargo.toml | ConvertFrom-Json).packages | Where-Object Name -eq 'relay-rs-desktop').version
           cargo +stable build --release --locked --target x86_64-pc-windows-msvc
           $env:RELAY_DESKTOP_WINDOWS_PACKAGE_PREVIEW = '1'
           cargo +stable build --manifest-path desktop/Cargo.toml --release --locked --target x86_64-pc-windows-msvc
@@ -42,6 +42,19 @@ jobs:
           $legacyHash = (Get-FileHash $legacyExe).Hash
           $legacyMarker = Get-ItemPropertyValue HKCU:\Software\RelayRS -Name InstallFolder
           $legacyPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $old = Join-Path $env:RUNNER_TEMP 'relay-preview-upgrade-fixture.msi'
+          & ./.wix/wix.exe build -arch x64 -d "Version=0.2.0" -d "Cli=$cli" -d "Desktop=$desktop" -o $old packaging/relay-desktop.wxs
+          $oldInstall = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn /norestart' -f $old) -WindowStyle Hidden -PassThru -Wait
+          if ($oldInstall.ExitCode -ne 0) { throw "Previous preview fixture install exit $($oldInstall.ExitCode)" }
+          $oldDataRoot = Join-Path $env:LOCALAPPDATA 'RelayRS'
+          $previewDataRoot = Join-Path $env:LOCALAPPDATA 'RelayRSPreview'
+          New-Item -ItemType Directory -Force $oldDataRoot,$previewDataRoot | Out-Null
+          $legacyConfig = Join-Path $oldDataRoot 'relay.toml'
+          $previewConfig = Join-Path $previewDataRoot 'relay.toml'
+          Set-Content $legacyConfig 'port = 20021' -Encoding utf8NoBOM
+          Set-Content $previewConfig 'port = 20022' -Encoding utf8NoBOM
+          $legacyConfigHash = (Get-FileHash $legacyConfig).Hash
+          $previewConfigHash = (Get-FileHash $previewConfig).Hash
           $install = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn /norestart /l*v desktop-install.log' -f $msi) -WindowStyle Hidden -PassThru -Wait
           if ($install.ExitCode -ne 0) { Get-Content desktop-install.log -Tail 65; throw "Install exit $($install.ExitCode)" }
           $folder = Join-Path $env:LOCALAPPDATA 'Relay RS Preview'
@@ -52,6 +65,9 @@ jobs:
             $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
             if ($target -ne (Join-Path $folder 'relay-rs-desktop.exe') -or !(Test-Path $target)) { throw 'Incorrect desktop shortcut target' }
             $cli = Join-Path $folder 'relay-rs.exe'
+            if ((Get-FileHash $legacyConfig).Hash -ne $legacyConfigHash -or (Get-FileHash $previewConfig).Hash -ne $previewConfigHash) { throw 'Preview upgrade changed user settings' }
+            $update = (& $cli desktop update-check | ConvertFrom-Json)
+            if (-not $update.ok -or $update.current_version -ne $version -or $update.update_state -ne 'not_configured' -or $update.auto_install) { throw 'Installed update status failed' }
             $status = (& $cli --config desktop-empty.toml desktop status | ConvertFrom-Json)
             if (-not $status.ok -or $status.running) { throw 'Installed CLI status failed' }
           } finally {
@@ -75,7 +91,8 @@ jobs:
           done
           lipo -create target/{aarch64,x86_64}-apple-darwin/release/relay-rs -output universal/relay-rs
           lipo -create desktop/target/{aarch64,x86_64}-apple-darwin/release/relay-rs-desktop -output universal/relay-rs-desktop
-          bash packaging/macos-desktop.sh universal/relay-rs universal/relay-rs-desktop 0.2.0 dist/relay-rs-0.2.0-macos-universal-desktop-preview.pkg
+          version=$(cargo +stable metadata --locked --no-deps --format-version=1 --manifest-path desktop/Cargo.toml | python3 -c 'import json,sys;print(json.load(sys.stdin)["packages"][0]["version"])')
+          bash packaging/macos-desktop.sh universal/relay-rs universal/relay-rs-desktop "$version" "dist/relay-rs-$version-macos-universal-desktop-preview.pkg"
           pkgutil --expand-full dist/*.pkg unpacked
           app=$(find unpacked -type d -name 'Relay RS.app' -print -quit)
           test -n "$app"
@@ -90,7 +107,8 @@ jobs:
           sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libvulkan-dev libdbus-1-dev libxcb-shape0-dev libxcb-xfixes0-dev
           cargo +stable build --locked --release
           cargo +stable build --manifest-path desktop/Cargo.toml --locked --release
-          bash packaging/linux-desktop.sh target/release/relay-rs desktop/target/release/relay-rs-desktop 0.2.0 dist/relay-rs-0.2.0-linux-amd64-desktop-preview.deb
+          version=$(cargo +stable metadata --locked --no-deps --format-version=1 --manifest-path desktop/Cargo.toml | python3 -c 'import json,sys;print(json.load(sys.stdin)["packages"][0]["version"])')
+          bash packaging/linux-desktop.sh target/release/relay-rs desktop/target/release/relay-rs-desktop "$version" "dist/relay-rs-$version-linux-amd64-desktop-preview.deb"
           sudo dpkg -i dist/*.deb
           test -x /usr/bin/relay-rs-desktop
           test -f /usr/share/applications/io.github.mengwex.relay-rs.desktop

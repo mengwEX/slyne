@@ -16,6 +16,10 @@ const MAX_INPUT: u64 = 16 * 1024;
 pub enum Action {
     Status,
     Start,
+    /// Check explicitly configured signed preview update metadata; never install.
+    UpdateCheck,
+    /// Stage a verified installer selected by the user. Reads {"path":"..."} from stdin.
+    UpdateStage,
     Stop,
     Apps,
     /// Change app selection. Reads {"path":"...","enabled":true} from stdin.
@@ -29,6 +33,12 @@ pub enum Action {
 struct Selection {
     path: String,
     enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Installer {
+    path: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -51,7 +61,12 @@ fn default_path() -> Result<PathBuf> {
     let root = if cfg!(windows) {
         env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
-            .map(|p| p.join("RelayRS"))
+            .map(|p| {
+                let bundled_preview = env::current_exe().ok()
+                    .and_then(|p| p.parent().and_then(Path::file_name).map(|name| name.to_owned()))
+                    .is_some_and(|name| name == "Relay RS Preview");
+                p.join(if bundled_preview { "RelayRSPreview" } else { "RelayRS" })
+            })
     } else if cfg!(target_os = "macos") {
         env::var_os("HOME")
             .map(PathBuf::from)
@@ -140,6 +155,11 @@ fn status(path: &Path) -> Result<Value> {
 
 fn run(action: Action, path: &Path) -> Result<Value> {
     match action {
+        Action::UpdateCheck => crate::update::execute(path, None),
+        Action::UpdateStage => {
+            let input: Installer = read_input()?;
+            crate::update::execute(path, Some(&input.path))
+        }
         Action::Status | Action::Stop => status(path),
         Action::Start => anyhow::bail!("按应用分流后端未就绪，没有改动系统网络"),
         Action::Apps => {

@@ -22,6 +22,8 @@ struct State {
     pending_quit: bool,
     can_quit: bool,
     message: &'static str,
+    update_message: String,
+    update_available: bool,
 }
 
 impl Default for State {
@@ -37,6 +39,8 @@ impl Default for State {
             pending_quit: false,
             can_quit: false,
             message: "",
+            update_message: String::new(),
+            update_available: false,
         }
     }
 }
@@ -49,6 +53,8 @@ enum Job {
     Start,
     Stop,
     Quit,
+    UpdateCheck,
+    UpdateStage,
 }
 struct Completion {
     primary: Result<Reply, &'static str>,
@@ -114,6 +120,55 @@ impl State {
         );
     }
 
+    fn choose_installer(&mut self, tx: &mut Tx) {
+        tx.open_file(
+            FileDialogOptions {
+                title: "Verify a Relay Preview installer".into(),
+                ..FileDialogOptions::default()
+            }.add_to_recent(false),
+            |s: &mut State, value, _| match value {
+                Ok(Some(path)) => match path.to_str() {
+                    Some(path) => match Call::json("update-stage", serde_json::json!({"path": path})) {
+                        Ok(call) => s.dispatch(Job::UpdateStage, call),
+                        Err(e) => s.message = e,
+                    },
+                    None => s.message = "Choose an installer with a text-compatible path.",
+                },
+                Ok(None) => (),
+                Err(_) => s.message = "Could not open the installer picker.",
+            },
+        );
+    }
+
+    fn describe_update(&mut self, reply: &Result<Reply, &'static str>) {
+        self.update_available = false;
+        self.update_message = match reply {
+            Ok(r) if r.ok => {
+                let current = r.current_version.as_deref().unwrap_or("unknown");
+                let available = r.available_version.as_deref().unwrap_or("unknown");
+                match r.update_state.as_deref() {
+                    Some("not_configured") =>
+                        "No trusted update source configured. No network request was made.".into(),
+                    Some("unsupported_install") =>
+                        "Verified update staging is not available for this installer.".into(),
+                    Some("current") => format!("You're on the current version ({current})."),
+                    Some("feed_is_older") => format!("Installed {current}; the source is older ({available})."),
+                    Some("available") => {
+                        self.update_available = true;
+                        format!("Version {available} is available. Choose its installer to verify.")
+                    }
+                    Some("verified") => {
+                        self.update_available = true;
+                        format!("Verified. Open the installer manually: {}",
+                            r.staged_installer.as_deref().unwrap_or("verified-updates"))
+                    }
+                    _ => "The update response was unavailable.".into(),
+                }
+            }
+            _ => "Update information or installer verification failed.".into(),
+        };
+    }
+
     fn select(&mut self, path: &str, enabled: bool) {
         match Call::json(
             "select",
@@ -136,7 +191,7 @@ impl State {
         self.message = "Working…";
         thread::spawn(move || {
             let primary = cli.call(call);
-            let status = if job == Job::Refresh || job == Job::Quit {
+            let status = if matches!(job, Job::Refresh | Job::Quit | Job::UpdateCheck | Job::UpdateStage) {
                 None
             } else {
                 Some(cli.call(Call::plain("status")))
@@ -160,6 +215,14 @@ impl State {
     fn finish(&mut self, job: Job, outcome: Completion, tx: &mut Tx) {
         self.busy = false;
         let success = outcome.primary.as_ref().is_ok_and(|r| r.ok);
+        if matches!(job, Job::UpdateCheck | Job::UpdateStage) {
+            self.message = "";
+            self.describe_update(&outcome.primary);
+            if self.pending_quit {
+                self.dispatch(Job::Quit, Call::plain("stop"));
+            }
+            return;
+        }
         self.message = match (&outcome.primary, job) {
             (Err(error), _) => error,
             (Ok(r), Job::Start) if r.mode == "unavailable" => {
@@ -421,6 +484,18 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(button("refresh", "Refresh", t, ready, |s, _| s.refresh())))
         .child(caption("Changes apply to new connections. Relay skips unselected apps."))
         .child(apps.scroll(ScrollSpec::default()).grow(1.0).min_h(0.0));
+    let updates = col()
+        .w_full()
+        .gap(7.0)
+        .child(row().w_full().gap(8.0).center_y()
+            .child(caption("UPDATES").grow(1.0))
+            .child(button("check-update", "Check for updates", t, ready, |s, _| {
+                s.dispatch(Job::UpdateCheck, Call::plain("update-check"));
+            }))
+            .child(button("stage-update", "Verify installer…", t, ready && s.update_available, |s, tx| {
+                s.choose_installer(tx);
+            })))
+        .child(text(s.update_message.clone()).font(type_::LABEL).color(t.text_secondary).truncate_fade());
     col()
         .key("relay-root")
         .w_full()
@@ -431,6 +506,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(header)
         .child(subscription)
         .child(applications)
+        .child(updates)
         .child(
             text(if s.message.is_empty() {
                 "Relay RS  ·  "
@@ -483,6 +559,7 @@ fn main() {
                     running: true,
                     mode: "app-routing".into(),
                     apps: None,
+                    ..Reply::default()
                 });
                 s.apps = vec![Application {
                     name: "Example editor".into(),

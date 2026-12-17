@@ -80,3 +80,23 @@ fn invalid_subscription_does_not_replace_current_settings() {
     assert!(!out.to_string().contains("invalid-secret"));
     assert_eq!(fs::read_to_string(&config).unwrap(), saved);
 }
+
+
+#[test]
+fn update_check_defaults_to_no_feed_or_network() {
+    let dir = tempdir().unwrap();
+    let config = dir.path().join("relay.toml");
+    let input = b"port = 20042\n";
+    fs::write(&config,input).unwrap();
+    let (ok, out) = desktop(&config,"update-check",None);
+    assert!(ok);
+    assert_eq!(out["ok"], true);
+    assert_eq!(out["auto_install"], false);
+    assert_eq!(out["update_state"], if cfg!(all(windows,target_arch="x86_64")) {
+        "not_configured"
+    } else {
+        "unsupported_install"
+    });
+    assert_eq!(fs::read(config).unwrap(),input);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(),1);
+}
