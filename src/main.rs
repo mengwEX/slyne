@@ -1,5 +1,6 @@
 mod config;
 mod desktop;
+mod sources;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -96,7 +97,7 @@ fn execute(args: Args) -> Result<()> {
     }
     let file = std::fs::read_to_string(&config_path)
         .context("未读取到 relay.toml；先运行 relay-rs init")?;
-    let settings: Settings = toml::from_str(&file)
+    let mut settings: Settings = toml::from_str(&file)
         .map_err(|_| anyhow::anyhow!("relay.toml 无法解析，请检查键名、引号和数组"))?;
     let socket = SocketAddrV4::new(Ipv4Addr::LOCALHOST, settings.port);
     if let Cmd::Status { json } = args.cmd {
@@ -152,7 +153,13 @@ fn execute(args: Args) -> Result<()> {
     if !check {
         drop(TcpListener::bind(socket).context("监听端口已占用，请更换 relay.toml 的 port")?);
     }
-    let (nodes, skipped) = config::load_nodes(&settings)?;
+    let (nodes, skipped) = match sources::effective_node(&config_path)? {
+        Some(node) => {
+            settings.select_node = 1;
+            (vec![node], 0)
+        }
+        None => config::load_nodes(&settings)?,
+    };
     let len = nodes.len();
     let yaml = config::generate(&settings, nodes, tun)?;
     let dir = tempfile::Builder::new().prefix("relay-rs-").tempdir()?;

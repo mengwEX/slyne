@@ -22,6 +22,11 @@ pub enum Action {
     Select,
     /// Import a subscription. Reads {"source":"..."} from stdin.
     Import,
+    Sources,
+    /// Add/refresh a source. stdin: {source_id,label,source} (local file).
+    SourceImport,
+    /// Choose an exit. stdin: {source_id,node_id}.
+    NodeSelect,
 }
 
 #[derive(Deserialize)]
@@ -95,7 +100,7 @@ fn parent_of(file: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-fn lock_settings(path: &Path) -> Result<fs::File> {
+pub(crate) fn lock_settings(path: &Path) -> Result<fs::File> {
     let parent = parent_of(path);
     fs::create_dir_all(parent).map_err(|_| anyhow::anyhow!("无法创建配置目录"))?;
     let mut name = path.file_name().context("无效配置路径")?.to_os_string();
@@ -116,7 +121,7 @@ fn save_settings(path: &Path, table: toml::Table) -> Result<()> {
     write_private(path, data.as_bytes())
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = parent_of(path);
     fs::create_dir_all(parent).map_err(|_| anyhow::anyhow!("无法创建配置目录"))?;
     let mut f =
@@ -133,7 +138,7 @@ fn status(path: &Path) -> Result<Value> {
     let settings = read_settings(path)?;
     Ok(
         json!({"schema":1,"ok":true,"running":false,"mode":"unavailable",
-        "subscription_configured": settings.contains_key("subscription_file")
+        "subscription_configured": crate::sources::configured(path)? || settings.contains_key("subscription_file")
             || settings.get("manual").and_then(toml::Value::as_array).is_some_and(|a| !a.is_empty())}),
     )
 }
@@ -171,6 +176,9 @@ fn run(action: Action, path: &Path) -> Result<Value> {
             select(path, input)?;
             Ok(json!({"schema":1,"ok":true,"applied_live":false}))
         }
+        Action::Sources => crate::sources::list(path),
+        Action::SourceImport => crate::sources::import(path, read_input()?),
+        Action::NodeSelect => crate::sources::select(path, read_input()?),
         Action::Import => {
             let input: Subscription = read_input()?;
             import(path, &input.source)
