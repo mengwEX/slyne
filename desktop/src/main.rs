@@ -3,9 +3,10 @@
 
 mod brand;
 mod cli;
+mod icons;
 mod ui;
 mod updates_panel;
-use cli::{Application, Call, Cli, Reply};
+use cli::{Application, Call, Cli, NodeSelection, Reply, Source};
 use rune::{
     App, AppHandle, AppSpec, CloseResponse, FileDialogOptions, QuitResponse, SecretInput, Tray,
     TrayEvent, TrayItem, TraySpec, Tx,
@@ -15,11 +16,13 @@ use std::{path::PathBuf, sync::mpsc, thread};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Overview,
+    Sources,
+    Rules,
+    Activity,
     Settings,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsSection {
-    Connection,
     Updates,
     Diagnostics,
 }
@@ -34,12 +37,20 @@ struct State {
     section: SettingsSection,
     filter: AppFilter,
     search: rune::TextEdit,
+    domain_tab: bool,
+    log_tab: bool,
+    log: Vec<&'static str>,
     app: Option<AppHandle<Self>>,
     cli: Option<Cli>,
     tray_ready: bool,
     apps: Vec<Application>,
     subscription: SecretInput,
     status: Option<Reply>,
+    sources: Option<Vec<Source>>,
+    source_selection: Option<NodeSelection>,
+    source_focus: Option<String>,
+    source_form: bool,
+    source_label: rune::TextEdit,
     busy: bool,
     pending_quit: bool,
     render_fixture: bool,
@@ -51,15 +62,23 @@ impl Default for State {
     fn default() -> Self {
         Self {
             screen: Screen::Overview,
-            section: SettingsSection::Connection,
+            section: SettingsSection::Diagnostics,
             filter: AppFilter::Selected,
             search: rune::TextEdit::new(""),
+            domain_tab: false,
+            log_tab: false,
+            log: vec![],
             app: None,
             cli: None,
             tray_ready: false,
             apps: vec![],
             subscription: SecretInput::new(""),
             status: None,
+            sources: None,
+            source_selection: None,
+            source_focus: None,
+            source_form: false,
+            source_label: rune::TextEdit::new(""),
             busy: false,
             pending_quit: false,
             render_fixture: false,
@@ -73,6 +92,9 @@ impl Default for State {
 enum Job {
     Refresh,
     Import,
+    Sources,
+    ImportSource,
+    SelectNode,
     Select,
     Start,
     Stop,
@@ -82,6 +104,7 @@ struct Completion {
     primary: Result<Reply, &'static str>,
     status: Option<Result<Reply, &'static str>>,
     apps: Option<Result<Reply, &'static str>>,
+    sources: Option<Result<Reply, &'static str>>,
 }
 
 impl State {
@@ -142,6 +165,62 @@ impl State {
         );
     }
 
+    fn source_dialog(&mut self, tx: &mut Tx, source_id: Option<String>) {
+        let label = source_id
+            .as_ref()
+            .and_then(|id| self.sources.as_ref()?.iter().find(|s| &s.id == id))
+            .map(|source| source.label.clone())
+            .unwrap_or_else(|| self.source_label.text.trim().to_owned());
+        if !valid_source_label(&label) {
+            self.message = "Use a name of up to 120 bytes: letters, numbers, spaces, -_.().";
+            return;
+        }
+        let source_id = source_id.unwrap_or_else(|| {
+            let epoch = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            format!("source-{epoch:x}")
+        });
+        tx.open_file(
+            FileDialogOptions {
+                title: "Choose a subscription file".into(),
+                ..FileDialogOptions::default()
+            }
+            .add_to_recent(false),
+            move |s: &mut State, result, _| match result {
+                Ok(Some(path)) if path.is_absolute() => match path.to_str() {
+                    Some(source) => match Call::json(
+                        "source-import",
+                        serde_json::json!({
+                            "source_id": source_id, "label": label, "source": source
+                        }),
+                    ) {
+                        Ok(call) => {
+                            s.source_focus = Some(source_id.clone());
+                            s.dispatch(Job::ImportSource, call);
+                        }
+                        Err(err) => s.message = err,
+                    },
+                    None => s.message = "Use a file path that can be represented as text.",
+                },
+                Ok(Some(_)) => s.message = "Choose an absolute file path.",
+                Ok(None) => (),
+                Err(_) => s.message = "Could not open the file chooser.",
+            },
+        );
+    }
+
+    fn select_node(&mut self, source_id: &str, node_id: &str) {
+        match Call::json(
+            "node-select",
+            serde_json::json!({ "source_id": source_id, "node_id": node_id }),
+        ) {
+            Ok(call) => self.dispatch(Job::SelectNode, call),
+            Err(err) => self.message = err,
+        }
+    }
+
     fn select(&mut self, path: &str, enabled: bool) {
         match Call::json(
             "select",
@@ -164,13 +243,17 @@ impl State {
         self.message = "Working…";
         thread::spawn(move || {
             let primary = cli.call(call);
-            let status = if job == Job::Refresh || job == Job::Quit {
+            let status = if matches!(
+                job,
+                Job::Refresh | Job::Quit | Job::Sources | Job::SelectNode
+            ) {
                 None
             } else {
                 Some(cli.call(Call::plain("status")))
             };
             let apps =
                 matches!(job, Job::Refresh | Job::Select).then(|| cli.call(Call::plain("apps")));
+            let sources = (job == Job::Refresh).then(|| cli.call(Call::plain("sources")));
             app.update(move |s, tx| {
                 s.finish(
                     job,
@@ -178,6 +261,7 @@ impl State {
                         primary,
                         status,
                         apps,
+                        sources,
                     },
                     tx,
                 )
@@ -196,10 +280,32 @@ impl State {
             (Ok(_), Job::Start) if success => "App routing was requested.",
             (Ok(_), Job::Stop) if success => "App routing stopped.",
             (Ok(_), Job::Import) if success => "Subscription imported.",
+            (Ok(_), Job::Sources) if success => "",
+            (Ok(_), Job::ImportSource) if success => "Source saved.",
+            (Ok(_), Job::SelectNode) if success => "Node preference saved.",
             (Ok(_), Job::Select) if success => "Selection saved.",
             (Ok(_), Job::Refresh | Job::Quit) if success => "",
             (Ok(_), _) => "Relay could not complete this request.",
         };
+        if !self.message.is_empty() && self.message != "Working…" {
+            if self.log.len() >= 96 {
+                self.log.remove(0);
+            }
+            self.log.push(self.message);
+        }
+        let inventory = if matches!(job, Job::Sources | Job::ImportSource | Job::SelectNode) {
+            outcome.primary.as_ref().ok()
+        } else {
+            outcome.sources.as_ref().and_then(|v| v.as_ref().ok())
+        };
+        if let Some(reply) = inventory.filter(|r| r.ok && r.sources.is_some()) {
+            self.sources = reply.sources.clone();
+            self.source_selection = reply.selection.clone();
+            if job == Job::ImportSource {
+                self.source_form = false;
+                self.source_label = rune::TextEdit::new("");
+            }
+        }
         if let Some(status) = outcome.status {
             self.status = status.ok();
         } else if matches!(job, Job::Refresh | Job::Quit) {
@@ -238,6 +344,14 @@ impl State {
         }
         QuitResponse::Defer
     }
+}
+
+fn valid_source_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 120
+        && label
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')'))
 }
 
 fn main() {
@@ -288,7 +402,58 @@ fn main() {
                 ("routing", |s| preview_fixture(s, "app-routing", true, true)),
                 ("connection", |s| {
                     preview_fixture(s, "unavailable", false, false);
-                    s.screen = Screen::Settings;
+                    s.screen = Screen::Sources;
+                }),
+                ("rules", |s| {
+                    preview_fixture(s, "unavailable", false, false);
+                    s.screen = Screen::Rules;
+                }),
+                ("activity", |s| {
+                    preview_fixture(s, "unavailable", false, false);
+                    s.screen = Screen::Activity;
+                }),
+                ("providers", |s| {
+                    preview_fixture(s, "unavailable", false, false);
+                    s.screen = Screen::Sources;
+                    s.sources = Some(vec![
+                        cli::Source {
+                            id: "work".into(),
+                            label: "Work".into(),
+                            nodes: vec![
+                                cli::Node {
+                                    id: "central".into(),
+                                    label: "Central".into(),
+                                },
+                                cli::Node {
+                                    id: "edge".into(),
+                                    label: "East".into(),
+                                },
+                            ],
+                        },
+                        cli::Source {
+                            id: "personal".into(),
+                            label: "Personal".into(),
+                            nodes: vec![cli::Node {
+                                id: "central".into(),
+                                label: "Central".into(),
+                            }],
+                        },
+                    ]);
+                    s.source_selection = Some(cli::NodeSelection {
+                        source_id: "work".into(),
+                        node_id: "central".into(),
+                        state: "available".into(),
+                    });
+                }),
+                ("domain-rules", |s| {
+                    preview_fixture(s, "unavailable", false, false);
+                    s.screen = Screen::Rules;
+                    s.domain_tab = true;
+                }),
+                ("logs", |s| {
+                    preview_fixture(s, "unavailable", false, false);
+                    s.screen = Screen::Activity;
+                    s.log_tab = true;
                 }),
                 ("failed", |s| {
                     preview_fixture(s, "unavailable", false, false);
@@ -299,8 +464,8 @@ fn main() {
         } else {
             &[]
         },
-        min_size: Some((410.0, 470.0)),
-        ..AppSpec::new(app_name, (690.0, 505.0), State::default, ui::view)
+        min_size: Some((675.0, 480.0)),
+        ..AppSpec::new(app_name, (900.0, 620.0), State::default, ui::view)
     })
     .on_close_request(|s, tx| {
         if s.tray_ready {
@@ -396,6 +561,7 @@ fn preview_fixture(s: &mut State, mode: &str, running: bool, subscription: bool)
         mode: mode.into(),
         apps: None,
         subscription_configured: subscription,
+        ..Reply::default()
     });
     s.apps = [
         (

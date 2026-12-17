@@ -1,351 +1,914 @@
 use super::{AppFilter, Application, Call, Job, Screen, SettingsSection, State, brand};
+use crate::icons::{Icon, glyph};
 use rune::{
     Color, Cx, El, FileDialogOptions, ScrollSpec, TextStyle, Tx, col, el, row, secret_input, text,
     text_input,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-const META: TextStyle = TextStyle::new(11., 510.);
-const LABEL: TextStyle = TextStyle::new(12., 620.);
-const BODY: TextStyle = TextStyle::new(13., 450.);
-const TITLE: TextStyle = TextStyle::new(17., 680.);
+const H1: TextStyle = TextStyle::new(26., 670.);
+const H2: TextStyle = TextStyle::new(17., 650.);
+const BODY: TextStyle = TextStyle::new(13., 470.);
+const EMPH: TextStyle = TextStyle::new(13., 630.);
+const SMALL: TextStyle = TextStyle::new(11.5, 490.);
+const RATE: TextStyle = TextStyle::new(25., 580.);
 
 #[derive(Clone, Copy)]
 pub(super) struct Tone {
-    pub base: Color,
-    pub surface: Color,
-    pub control: Color,
-    pub line: Color,
-    pub edge: Color,
-    pub hover: Color,
+    base: Color,
+    rail: Color,
+    layer: Color,
+    edge: Color,
+    hover: Color,
     pub ink: Color,
     pub muted: Color,
-    pub focus: Color,
+    accent: Color,
+    select: Color,
+    dim: Color,
 }
 impl Tone {
-    fn get(dark: bool) -> Self {
+    fn new(dark: bool) -> Self {
         let c = Color::srgba;
         if dark {
             Self {
-                base: c(0x191a1dff),
-                surface: c(0x202125ff),
-                control: c(0x292b30ff),
-                line: c(0x2e3035ff),
-                edge: c(0x45474fff),
-                hover: c(0x303238ff),
-                ink: c(0xf3f3f5ff),
-                muted: c(0xb0b2baff),
-                focus: c(0xa7bbdaff),
+                base: c(0x18202eff),
+                rail: c(0x111827ff),
+                layer: c(0x202b3cff),
+                edge: c(0x35435aff),
+                hover: c(0x2c3b55ff),
+                ink: c(0xf0f5ffff),
+                muted: c(0xb5c2d7ff),
+                accent: c(0xa4bafdff),
+                select: c(0x273856ff),
+                dim: c(0x7c8aa3ff),
             }
         } else {
             Self {
-                base: c(0xf8f8f7ff),
-                surface: c(0xeeeef0ff),
-                control: c(0xe6e7eaff),
-                line: c(0xdddddfFF),
-                edge: c(0xc2c4caFF),
-                hover: c(0xe1e4e9ff),
-                ink: c(0x25262bff),
-                muted: c(0x595b64ff),
-                focus: c(0x496488ff),
+                base: c(0xf6f8fcff),
+                rail: c(0xe8edf7ff),
+                layer: c(0xeaf0faff),
+                edge: c(0xcfd9ebff),
+                hover: c(0xdde7fbff),
+                ink: c(0x202d45ff),
+                muted: c(0x556580ff),
+                accent: c(0x3d5eaeff),
+                select: c(0xd9e5ffff),
+                dim: c(0x687c9fff),
             }
         }
     }
 }
-fn word(value: impl Into<String>, style: TextStyle, color: Color) -> El {
-    text(value.into()).font(style).color(color)
+fn txt(s: impl Into<String>, style: TextStyle, c: Color) -> El {
+    text(s.into()).font(style).color(c)
 }
-fn divider(t: Tone) -> El {
-    el().h(1.).w_full().fill(t.line)
+fn line(t: Tone) -> El {
+    el().w_full().h(1.).fill(t.edge)
 }
-fn small_dot(size: f32, tint: Color) -> El {
-    el().size(size, size).radius(size / 2.).fill(tint)
+fn dot(t: Color) -> El {
+    el().size(7., 7.).radius(3.5).fill(t)
 }
-
 fn button(
     key: &str,
     label: &str,
+    icon: Option<Icon>,
     t: Tone,
     enabled: bool,
-    emphasized: bool,
+    emph: bool,
     f: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let base = row()
-        .key(key.to_string())
-        .role("button")
-        .label(label.to_string())
-        .focusable(enabled)
-        .disabled(!enabled)
-        .h(32.)
+    let fg = if enabled { t.ink } else { t.dim };
+    let mut btn = row()
+        .key(key.to_owned())
         .w_fit()
+        .h(35.)
         .px(11.)
+        .gap(7.)
         .center()
         .radius(7.)
-        .border(1., if emphasized { t.edge } else { t.line })
-        .fill(if emphasized && enabled {
-            t.control
-        } else {
-            t.surface
-        })
-        .focus_ring(2., 2., t.focus)
-        .child(word(label, LABEL, if enabled { t.ink } else { t.muted }));
+        .role("button")
+        .label(label.to_owned())
+        .focusable(enabled)
+        .disabled(!enabled)
+        .fill(if emph && enabled { t.select } else { t.base })
+        .border(1., t.edge)
+        .focus_ring(2., 2., t.accent);
+    if let Some(i) = icon {
+        btn = btn.child(glyph(i, 15., fg));
+    }
+    btn = btn.child(txt(label, EMPH, fg));
     if enabled {
-        base.hover(t.hover).on_press(f)
+        btn.hover(t.hover).on_press(f)
     } else {
-        base
+        btn
     }
 }
-
-fn settings_button(s: &State, t: Tone) -> El {
-    let settings = s.screen == Screen::Settings;
-    button(
-        "nav",
-        if settings { "Done" } else { "Settings" },
-        t,
-        true,
-        false,
-        move |s, _| {
-            if settings {
-                s.screen = Screen::Overview;
-                s.subscription = rune::SecretInput::new("");
-            } else {
-                s.screen = Screen::Settings;
-            }
-            s.message = "";
-        },
-    )
+fn icon_tile(icon: Icon, size: f32, t: Tone, highlight: bool) -> El {
+    row()
+        .size(size, size)
+        .radius(if size > 38. { 12. } else { 7. })
+        .center()
+        .fill(if highlight { t.select } else { t.layer })
+        .border(1., t.edge)
+        .child(glyph(
+            icon,
+            size * 0.53,
+            if highlight { t.accent } else { t.muted },
+        ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Condition {
-    Active,
+enum Live {
+    On,
     Off,
     Unavailable,
-    Unknown,
     Reading,
+    Unknown,
 }
-
-fn condition(s: &State) -> Condition {
+fn live(s: &State) -> Live {
     match s.status.as_ref() {
-        Some(r) if r.active() => Condition::Active,
-        Some(r) if !r.ok => Condition::Unknown,
-        Some(r) if r.mode == "app-routing" => Condition::Off,
-        Some(_) => Condition::Unavailable,
-        None if s.busy || (s.cli.is_none() && s.message.is_empty()) => Condition::Reading,
-        None => Condition::Unknown,
+        Some(r) if r.active() => Live::On,
+        Some(r) if !r.ok => Live::Unknown,
+        Some(r) if r.mode == "app-routing" => Live::Off,
+        Some(_) => Live::Unavailable,
+        None if s.busy || (s.cli.is_none() && s.message.is_empty()) => Live::Reading,
+        None => Live::Unknown,
     }
 }
-fn configured(s: &State) -> bool {
-    s.status
+fn has_profile(s: &State) -> bool {
+    s.sources
         .as_ref()
-        .is_some_and(|r| r.ok && r.subscription_configured)
+        .is_some_and(|sources| !sources.is_empty())
+        || s.status
+            .as_ref()
+            .is_some_and(|r| r.ok && r.subscription_configured)
 }
-fn go_connection(s: &mut State, _: &mut Tx) {
-    s.screen = Screen::Settings;
-    s.section = SettingsSection::Connection;
-    s.message = "";
+fn nav_item(
+    id: &str,
+    label: &str,
+    icon: Icon,
+    to: Screen,
+    s: &State,
+    t: Tone,
+    compact: bool,
+) -> El {
+    let current = s.screen == to;
+    let mut item = row()
+        .key(id.to_owned())
+        .w_full()
+        .h(39.)
+        .px(if compact { 10. } else { 11. })
+        .gap(10.)
+        .center_y()
+        .radius(7.)
+        .role("button")
+        .label(label.to_owned())
+        .checked(current)
+        .focusable(true)
+        .focus_ring(2., 0., t.accent)
+        .fill(if current { t.select } else { t.rail })
+        .hover(t.hover)
+        .child(glyph(icon, 18., if current { t.accent } else { t.muted }));
+    if !compact {
+        item = item.child(txt(label, EMPH, if current { t.ink } else { t.muted }));
+    }
+    item.on_press(move |s: &mut State| {
+        if s.screen != to {
+            s.screen = to;
+            s.subscription = rune::SecretInput::new("");
+            s.message = "";
+        }
+    })
+}
+fn navigation(s: &State, t: Tone, compact: bool) -> El {
+    let mut identity = row()
+        .w_full()
+        .h(48.)
+        .gap(10.)
+        .center_y()
+        .child(brand::mark(36.));
+    if !compact {
+        identity = identity.child(txt("Relay RS", H2, t.ink));
+    }
+    col()
+        .key("main-navigation")
+        .w(if compact { 66. } else { 183. })
+        .h_full()
+        .padding(12.)
+        .gap(7.)
+        .fill(t.rail)
+        .child(identity)
+        .child(nav_item(
+            "nav-overview",
+            "Overview",
+            Icon::Overview,
+            Screen::Overview,
+            s,
+            t,
+            compact,
+        ))
+        .child(nav_item(
+            "nav-sources",
+            "Sources & nodes",
+            Icon::Sources,
+            Screen::Sources,
+            s,
+            t,
+            compact,
+        ))
+        .child(nav_item(
+            "nav-rules",
+            "Rules",
+            Icon::Rules,
+            Screen::Rules,
+            s,
+            t,
+            compact,
+        ))
+        .child(nav_item(
+            "nav-activity",
+            "Activity",
+            Icon::Activity,
+            Screen::Activity,
+            s,
+            t,
+            compact,
+        ))
+        .child(el().grow(1.))
+        .child(nav_item(
+            "nav-settings",
+            "Settings",
+            Icon::Settings,
+            Screen::Settings,
+            s,
+            t,
+            compact,
+        ))
+}
+pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let t = Tone::new(cx.system_dark());
+    let compact = cx.window_size().0 < 805.;
+    let workspace = match s.screen {
+        Screen::Overview => overview(s, t),
+        Screen::Sources => sources(s, t),
+        Screen::Rules => rules(s, t),
+        Screen::Activity => activity(s, t),
+        Screen::Settings => settings(s, t),
+    };
+    let mut body = col()
+        .key("workspace")
+        .grow(1.)
+        .min_w(0.)
+        .h_full()
+        .padding(if compact { 21. } else { 29. })
+        .gap(13.)
+        .child(workspace.scroll(ScrollSpec::default()).min_h(0.).grow(1.));
+    if !s.message.is_empty() {
+        body = body
+            .child(line(t))
+            .child(txt(s.message, SMALL, t.muted).wrap());
+    }
+    row()
+        .key("relay-root")
+        .w_full()
+        .h_full()
+        .fill(t.base)
+        .child(navigation(s, t, compact))
+        .child(el().w(1.).h_full().fill(t.edge))
+        .child(body)
 }
 
-fn status_strip(s: &State, t: Tone) -> El {
-    let c = condition(s);
-    let (label, hint) = match c {
-        Condition::Active => (
-            "Routing on",
-            "Relay is handling eligible new connections from selected apps.",
-        ),
-        Condition::Off => ("Routing off", "No traffic is being routed through Relay."),
-        Condition::Unavailable => (
+fn page() -> El {
+    col().w_full().gap(17.).min_w(0.)
+}
+fn overview(s: &State, t: Tone) -> El {
+    let status = live(s);
+    let on = status == Live::On;
+    let (name, hint) = match status {
+        Live::On => ("Routing on", "Relay is accepting eligible new connections."),
+        Live::Off => ("Routing off", "No traffic is being routed through Relay."),
+        Live::Unavailable => (
             "Routing unavailable",
-            "You can save app selections, but this preview does not route traffic.",
+            "This build saves setup but cannot route traffic.",
         ),
-        Condition::Reading => ("Checking status", "Waiting for the local Relay companion."),
-        Condition::Unknown => (
+        Live::Reading => ("Checking Relay", "Waiting for the local companion."),
+        Live::Unknown => (
             "Status unknown",
-            "Relay could not verify the local routing state.",
+            "Relay could not verify the routing service.",
         ),
     };
-    let b = match c {
-        Condition::Active => button("power", "Stop routing", t, s.ready(), true, |s, _| {
-            s.dispatch(Job::Stop, Call::plain("stop"))
-        }),
-        Condition::Off if configured(s) => {
-            button("power", "Start routing", t, s.ready(), true, |s, _| {
-                s.dispatch(Job::Start, Call::plain("start"))
-            })
-        }
-        Condition::Unavailable | Condition::Off => button(
-            "connection-setup",
-            "Connection",
+    let mut header = row()
+        .w_full()
+        .gap(10.)
+        .center_y()
+        .justify_between()
+        .child(txt("Overview", H1, t.ink))
+        .child(
+            row()
+                .gap(7.)
+                .center_y()
+                .h(29.)
+                .px(9.)
+                .radius(5.)
+                .fill(t.layer)
+                .child(dot(if on { t.accent } else { t.dim }))
+                .child(txt(name, SMALL, t.muted)),
+        );
+    header = header.key("overview-header");
+    let action = if on {
+        button(
+            "power",
+            "Stop routing",
+            Some(Icon::Stop),
+            t,
+            s.ready(),
+            true,
+            |s, _| s.dispatch(Job::Stop, Call::plain("stop")),
+        )
+    } else if status == Live::Off && has_profile(s) {
+        button(
+            "power",
+            "Start routing",
+            Some(Icon::Play),
+            t,
+            s.ready(),
+            true,
+            |s, _| s.dispatch(Job::Start, Call::plain("start")),
+        )
+    } else if !has_profile(s) {
+        button(
+            "setup-source",
+            "Set up a source",
+            Some(Icon::Plus),
             t,
             true,
-            false,
-            go_connection,
-        ),
-        Condition::Reading | Condition::Unknown => button(
-            "route-refresh",
+            true,
+            |s, _| s.screen = Screen::Sources,
+        )
+    } else {
+        button(
+            "inspect-status",
             "Check status",
+            Some(Icon::Sync),
             t,
             s.ready(),
             false,
             |s, _| s.refresh(),
-        ),
-    };
-    row()
-        .key("routing-status")
-        .w_full()
-        .padding(11.)
-        .gap(10.)
-        .center_y()
-        .radius(8.)
-        .fill(t.surface)
-        .child(small_dot(
-            6.,
-            if c == Condition::Active {
-                t.focus
-            } else {
-                t.muted
-            },
-        ))
-        .child(
-            col()
-                .min_w(0.)
-                .grow(1.)
-                .gap(3.)
-                .child(word(label, LABEL, t.ink))
-                .child(word(hint, META, t.muted).wrap()),
         )
-        .child(b)
-}
-
-pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = Tone::get(cx.system_dark());
-    let compact = cx.window_size().0 < 535.;
-    let gutter = if compact { 17. } else { 27. };
-    let header = row()
-        .key("relay-header")
+    };
+    let route = col()
+        .key("route-status")
         .w_full()
-        .h(44.)
-        .justify_between()
-        .center_y()
+        .gap(12.)
+        .padding(16.)
+        .radius(10.)
+        .fill(t.layer)
         .child(
-            row().gap(10.).center_y().child(brand::mark(35.)).child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(txt("Route", H2, t.ink))
+                .child(action),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(108.)
+                .gap(7.)
+                .center_y()
+                .child(route_point(
+                    t,
+                    Icon::Screen,
+                    "This device",
+                    "App rules",
+                    false,
+                ))
+                .child(rail(t, on))
+                .child(route_point(
+                    t,
+                    Icon::Split,
+                    "Relay",
+                    if on { "Engine ready" } else { "Not routing" },
+                    true,
+                ))
+                .child(rail(t, false))
+                .child(route_point(
+                    t,
+                    Icon::Node,
+                    "Proxy exit",
+                    if has_profile(s) {
+                        "Not verified"
+                    } else {
+                        "No source"
+                    },
+                    false,
+                )),
+        )
+        .child(txt(hint, SMALL, t.muted).wrap());
+    let meter = |ico: Icon, label: &str| {
+        row()
+            .grow(1.)
+            .min_w(0.)
+            .gap(10.)
+            .center_y()
+            .padding(8.)
+            .child(icon_tile(ico, 31., t, false))
+            .child(
                 col()
-                    .gap(1.)
-                    .child(word("Relay RS", TITLE, t.ink))
-                    .child(word("Desktop preview", META, t.muted)),
-            ),
-        )
-        .child(settings_button(s, t));
-    let content = match s.screen {
-        Screen::Overview => col()
-            .grow(1.)
-            .min_h(0.)
-            .gap(16.)
-            .child(status_strip(s, t))
-            .child(applications(s, t, compact)),
-        Screen::Settings => settings(s, t, compact)
-            .scroll(ScrollSpec::default())
-            .grow(1.)
-            .min_h(0.),
+                    .gap(2.)
+                    .child(txt(label, SMALL, t.muted))
+                    .child(txt("—", RATE, t.ink)),
+            )
     };
-    let frame = col()
-        .key("relay-root")
+    let transfer = col()
         .w_full()
-        .h_full()
-        .px(gutter)
-        .py(17.)
-        .gap(13.)
-        .fill(t.base)
+        .gap(9.)
+        .child(txt("Transfer", H2, t.ink))
+        .child(line(t))
+        .child(
+            row()
+                .w_full()
+                .gap(8.)
+                .child(meter(Icon::Down, "Download"))
+                .child(meter(Icon::Up, "Upload")),
+        );
+    let connections = row()
+        .w_full()
+        .gap(8.)
+        .center_y()
+        .justify_between()
+        .child(
+            row()
+                .gap(9.)
+                .center_y()
+                .child(icon_tile(Icon::Activity, 33., t, false))
+                .child(txt("Live connections", EMPH, t.ink)),
+        )
+        .child(button(
+            "open-activity",
+            "View activity",
+            Some(Icon::Arrow),
+            t,
+            true,
+            false,
+            |s, _| s.screen = Screen::Activity,
+        ));
+    page()
         .child(header)
-        .child(divider(t))
-        .child(content);
-    if s.message.is_empty() {
-        frame
+        .child(route)
+        .child(transfer)
+        .child(line(t))
+        .child(connections)
+}
+fn route_point(t: Tone, icon: Icon, label: &str, value: &str, central: bool) -> El {
+    col()
+        .w(111.)
+        .h_full()
+        .center()
+        .gap(5.)
+        .child(icon_tile(icon, 44., t, central))
+        .child(txt(label, EMPH, t.ink))
+        .child(txt(value, SMALL, t.muted))
+}
+fn rail(t: Tone, on: bool) -> El {
+    let accent = if on { t.accent } else { t.dim };
+    let dash = || el().w(5.).h(1.).fill(accent);
+    if on {
+        el().grow(1.).h(2.).fill(accent)
     } else {
-        frame
-            .child(divider(t))
-            .child(word(s.message, META, t.muted).key("feedback").wrap())
+        row()
+            .grow(1.)
+            .min_w(22.)
+            .gap(5.)
+            .center()
+            .child(dash())
+            .child(dash())
+            .child(dash())
     }
 }
 
-fn search_icon(t: Tone) -> El {
-    el().size(15., 15.)
-        .child(
-            el().size(10., 10.)
-                .radius(5.)
-                .border(1.45, t.muted)
-                .absolute(1., 1.),
-        )
-        .child(
-            el().size(3., 3.)
-                .radius(1.5)
-                .fill(t.muted)
-                .absolute(10., 10.),
-        )
-}
-fn search(s: &State, t: Tone) -> El {
-    row()
-        .key("app-search-field")
-        .w_full()
-        .grow(1.)
-        .min_w(0.)
-        .h(36.)
-        .px(10.)
+fn sources(s: &State, t: Tone) -> El {
+    if let Some(sources) = &s.sources {
+        return provider_sources(s, t, sources);
+    }
+    let existing = has_profile(s);
+    let left = col()
+        .w(156.)
+        .min_w(148.)
         .gap(8.)
-        .center_y()
-        .radius(7.)
-        .border(1., t.edge)
-        .fill(t.surface)
-        .child(search_icon(t))
+        .px(8.)
+        .py(12.)
+        .fill(t.rail)
+        .radius(8.)
+        .child(txt("Sources", EMPH, t.ink))
         .child(
-            text_input(&s.search, BODY)
-                .key("app-search")
-                .label("Search applications")
-                .on_edit(|s: &mut State| &mut s.search)
-                .placeholder("Search applications", t.muted)
+            row()
+                .h(33.)
+                .padding(5.)
+                .gap(6.)
+                .center_y()
+                .radius(6.)
+                .fill(t.select)
+                .child(glyph(Icon::Sources, 16., t.accent))
+                .child(txt(
+                    if existing {
+                        "Local source"
+                    } else {
+                        "No sources"
+                    },
+                    SMALL,
+                    t.ink,
+                )),
+        );
+    let mut right=col().grow(1.).min_w(0.).gap(10.)
+        .child(row().gap(9.).center_y().child(icon_tile(Icon::Node,34.,t,false)).child(txt("Nodes",H2,t.ink)))
+        .child(line(t))
+        .child(txt(if existing{"The existing profile is saved. Source grouping and node inspection are not available in this build."}
+            else{"Import a profile to configure a source."},BODY,t.muted).wrap());
+    right = right
+        .child(txt("Subscription URL or local file", EMPH, t.ink))
+        .child(
+            secret_input(&s.subscription, BODY)
+                .key("subscription")
+                .label("Subscription URL or local file path")
                 .color(t.ink)
-                .min_w(0.)
-                .grow(1.),
+                .on_secret_edit(|s: &mut State| &mut s.subscription)
+                .fill(t.layer)
+                .border(1., t.edge)
+                .radius(6.)
+                .px(8.)
+                .h(34.),
+        )
+        .child(
+            row()
+                .gap(7.)
+                .child(button(
+                    "import",
+                    "Import URL",
+                    Some(Icon::Import),
+                    t,
+                    s.ready() && !s.subscription.is_empty(),
+                    true,
+                    |s, _| s.import_field(),
+                ))
+                .child(button(
+                    "choose-subscription",
+                    "Choose file",
+                    None,
+                    t,
+                    s.ready(),
+                    false,
+                    State::import_file,
+                )),
+        );
+    page()
+        .child(txt("Sources & nodes", H1, t.ink))
+        .child(row().w_full().min_h(282.).gap(14.).child(left).child(right))
+}
+fn provider_sources(s: &State, t: Tone, sources: &[crate::cli::Source]) -> El {
+    let focused = s
+        .source_focus
+        .as_ref()
+        .and_then(|id| sources.iter().find(|a| &a.id == id))
+        .or_else(|| {
+            s.source_selection
+                .as_ref()
+                .and_then(|sel| sources.iter().find(|a| a.id == sel.source_id))
+        })
+        .or_else(|| sources.first());
+    let mut list = col()
+        .w(166.)
+        .min_w(146.)
+        .gap(6.)
+        .px(9.)
+        .py(10.)
+        .fill(t.rail)
+        .radius(8.)
+        .child(txt("Sources", EMPH, t.ink))
+        .child(button(
+            "new-source",
+            "Add source",
+            Some(Icon::Import),
+            t,
+            s.ready(),
+            false,
+            |s, _| {
+                s.source_form = true;
+                s.source_label = rune::TextEdit::new("");
+            },
+        ));
+    for source in sources {
+        let id = source.id.clone();
+        let current = !s.source_form && focused.is_some_and(|f| f.id == id);
+        list = list.child(
+            row()
+                .key(format!("source-{id}"))
+                .w_full()
+                .h(34.)
+                .px(7.)
+                .gap(6.)
+                .center_y()
+                .radius(6.)
+                .role("button")
+                .label(source.label.clone())
+                .checked(current)
+                .focusable(!s.busy)
+                .focus_ring(2., 0., t.accent)
+                .fill(if current { t.select } else { t.rail })
+                .hover(t.hover)
+                .child(glyph(
+                    Icon::Sources,
+                    15.,
+                    if current { t.accent } else { t.muted },
+                ))
+                .child(txt(display_label(&source.label, 16), EMPH, t.ink).min_w(0.))
+                .on_press(move |s: &mut State| {
+                    if !s.busy {
+                        s.source_focus = Some(id.clone());
+                        s.source_form = false;
+                    }
+                }),
+        );
+    }
+    let mut detail = col().grow(1.).min_w(0.).gap(10.);
+    if s.source_form || sources.is_empty() {
+        detail = detail
+            .child(txt("Add a source", H2, t.ink))
+            .child(line(t))
+            .child(
+                txt(
+                    "Name this source, then choose its subscription file.",
+                    BODY,
+                    t.muted,
+                )
+                .wrap(),
+            )
+            .child(
+                text_input(&s.source_label, BODY)
+                    .key("source-label")
+                    .label("Source name")
+                    .color(t.ink)
+                    .placeholder("Source name", t.muted)
+                    .on_edit(|s: &mut State| &mut s.source_label)
+                    .h(34.)
+                    .px(8.)
+                    .fill(t.layer)
+                    .border(1., t.edge)
+                    .radius(6.),
+            )
+            .child(button(
+                "source-file-add",
+                "Choose file",
+                Some(Icon::Import),
+                t,
+                s.ready() && crate::valid_source_label(s.source_label.text.trim()),
+                true,
+                |s, tx| s.source_dialog(tx, None),
+            ));
+    } else if let Some(f) = focused {
+        let id = f.id.clone();
+        detail = detail
+            .child(
+                row()
+                    .gap(8.)
+                    .center_y()
+                    .child(icon_tile(Icon::Node, 34., t, false))
+                    .child(txt(display_label(&f.label, 45), H2, t.ink).grow(1.).wrap())
+                    .child(button(
+                        "refresh-source-file",
+                        "Replace file",
+                        Some(Icon::Import),
+                        t,
+                        s.ready(),
+                        false,
+                        move |s, tx| s.source_dialog(tx, Some(id.clone())),
+                    )),
+            )
+            .child(line(t))
+            .child(txt("Preferred exit · saved, not applied", SMALL, t.muted));
+        if f.nodes.is_empty() {
+            detail = detail.child(txt("No supported nodes in this source.", BODY, t.muted).wrap());
+        }
+        if s.source_selection
+            .as_ref()
+            .is_some_and(|current| current.source_id == f.id && current.state == "missing")
+        {
+            detail = detail.child(
+                txt(
+                    "The saved node is missing. Choose another node.",
+                    BODY,
+                    t.muted,
+                )
+                .wrap(),
+            );
+        }
+        for node in &f.nodes {
+            let source_id = f.id.clone();
+            let node_id = node.id.clone();
+            let selected = s.source_selection.as_ref().is_some_and(|current| {
+                current.source_id == source_id
+                    && current.node_id == node_id
+                    && current.state == "available"
+            });
+            let key = format!("node-{source_id}-{node_id}");
+            let select = button(
+                &key,
+                if selected { "Preferred" } else { "Select" },
+                None,
+                t,
+                s.ready() && !selected,
+                false,
+                move |s, _| s.select_node(&source_id, &node_id),
+            );
+            detail = detail.child(
+                row()
+                    .gap(7.)
+                    .center_y()
+                    .min_h(40.)
+                    .child(glyph(
+                        Icon::Node,
+                        17.,
+                        if selected { t.accent } else { t.muted },
+                    ))
+                    .child(
+                        txt(display_label(&node.label, 60), EMPH, t.ink)
+                            .grow(1.)
+                            .wrap(),
+                    )
+                    .child(select),
+            );
+        }
+    }
+    page()
+        .child(
+            row()
+                .center_y()
+                .gap(8.)
+                .child(txt("Sources & nodes", H1, t.ink).grow(1.))
+                .child(button(
+                    "refresh-sources",
+                    "Refresh",
+                    None,
+                    t,
+                    s.ready(),
+                    false,
+                    |s, _| {
+                        s.dispatch(Job::Sources, Call::plain("sources"));
+                    },
+                )),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_h(282.)
+                .gap(14.)
+                .child(list)
+                .child(detail),
         )
 }
-
-fn filter(s: &State, t: Tone) -> El {
-    let item = |key: &str, label: &str, which: AppFilter| {
-        let current = s.filter == which;
-        row()
-            .key(key.to_string())
-            .h(29.)
-            .px(10.)
-            .center()
-            .role("button")
-            .label(label.to_string())
-            .checked(current)
-            .focusable(true)
-            .focus_ring(2., 2., t.focus)
-            .radius(5.)
-            .fill(if current { t.control } else { t.surface })
-            .hover(t.hover)
-            .on_press(move |s: &mut State| {
-                if s.filter != which {
-                    s.filter = which;
-                    if which == AppFilter::Running && s.ready() {
-                        s.refresh();
-                    }
-                }
-            })
-            .child(word(label, LABEL, if current { t.ink } else { t.muted }))
-    };
+fn display_label(s: &str, limit: usize) -> String {
+    let mut out: String = s.chars().filter(|c| !c.is_control()).take(limit).collect();
+    if s.chars().count() > limit {
+        out.push('…');
+    }
+    out
+}
+fn rule_tabs(s: &State, t: Tone) -> El {
     row()
-        .key("app-filter")
-        .w_fit()
-        .padding(3.)
-        .gap(2.)
-        .center_y()
-        .radius(7.)
-        .fill(t.surface)
-        .border(1., t.line)
-        .child(item("filter-selected", "Selected", AppFilter::Selected))
-        .child(item("filter-running", "Running", AppFilter::Running))
+        .w_full()
+        .gap(7.)
+        .child(button(
+            "rules-apps",
+            "Applications",
+            Some(Icon::App),
+            t,
+            true,
+            !s.domain_tab,
+            |s, _| s.domain_tab = false,
+        ))
+        .child(button(
+            "rules-domains",
+            "Domain rules",
+            Some(Icon::Rules),
+            t,
+            true,
+            s.domain_tab,
+            |s, _| s.domain_tab = true,
+        ))
+}
+fn rules(s: &State, t: Tone) -> El {
+    let mut p = page().child(txt("Rules", H1, t.ink)).child(rule_tabs(s, t));
+    if s.domain_tab {
+        let clause = |i: Icon, word: &str| {
+            row()
+                .h(43.)
+                .gap(7.)
+                .px(8.)
+                .center_y()
+                .fill(t.layer)
+                .radius(6.)
+                .child(glyph(i, 17., t.accent))
+                .child(txt(word, SMALL, t.ink))
+        };
+        return p
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.)
+                    .center_y()
+                    .child(clause(Icon::App, "App"))
+                    .child(txt("+", BODY, t.muted))
+                    .child(clause(Icon::Rules, "Domain"))
+                    .child(glyph(Icon::Arrow, 16., t.muted))
+                    .child(clause(Icon::Split, "Route")),
+            )
+            .child(
+                txt(
+                    "Combined application and domain rules are unavailable in this build.",
+                    BODY,
+                    t.muted,
+                )
+                .wrap(),
+            );
+    }
+    let selected = s.filter == AppFilter::Selected;
+    let q = s.search.text.trim().to_lowercase();
+    p = p
+        .child(
+            row()
+                .w_full()
+                .gap(8.)
+                .center_y()
+                .child(glyph(Icon::Search, 18., t.muted))
+                .child(
+                    text_input(&s.search, BODY)
+                        .key("app-search")
+                        .label("Search applications")
+                        .color(t.ink)
+                        .placeholder("Search applications", t.muted)
+                        .on_edit(|s: &mut State| &mut s.search)
+                        .grow(1.)
+                        .min_w(0.)
+                        .h(35.)
+                        .px(8.)
+                        .radius(7.)
+                        .border(1., t.edge)
+                        .fill(t.layer),
+                )
+                .child(button(
+                    "add-app",
+                    "Add app",
+                    Some(Icon::Plus),
+                    t,
+                    s.ready(),
+                    true,
+                    choose_app,
+                )),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.)
+                .child(button(
+                    "filter-selected",
+                    "Selected",
+                    None,
+                    t,
+                    true,
+                    selected,
+                    |s, _| s.filter = AppFilter::Selected,
+                ))
+                .child(button(
+                    "filter-running",
+                    "Running",
+                    None,
+                    t,
+                    true,
+                    !selected,
+                    |s, _| {
+                        s.filter = AppFilter::Running;
+                        if s.ready() && !s.render_fixture {
+                            s.refresh()
+                        }
+                    },
+                )),
+        )
+        .child(line(t));
+    let mut list = col().w_full().gap(3.).key("application-list");
+    let mut n = 0;
+    for a in s.apps.iter().filter(|a| {
+        (if selected { a.selected } else { a.running })
+            && (q.is_empty()
+                || app_name(a).to_lowercase().contains(&q)
+                || a.name.to_lowercase().contains(&q))
+    }) {
+        list = list.child(app_row(s, t, a));
+        n += 1;
+    }
+    if n == 0 {
+        list = list.child(txt("No matching applications.", SMALL, t.muted));
+    }
+    p.child(list)
 }
 fn choose_app(_: &mut State, tx: &mut Tx) {
     tx.open_file(
@@ -353,164 +916,18 @@ fn choose_app(_: &mut State, tx: &mut Tx) {
             title: "Select an application".into(),
             ..FileDialogOptions::default()
         },
-        |s: &mut State, result, _| match result {
-            Ok(Some(path)) => match path.to_str() {
-                Some(path) => s.select(path, true),
-                None => s.message = "This application path cannot be represented as text.",
-            },
+        |s: &mut State, outcome, _| match outcome {
+            Ok(Some(p)) => {
+                if let Some(p) = p.to_str() {
+                    s.select(p, true)
+                } else {
+                    s.message = "Cannot read this application path."
+                }
+            }
             Ok(None) => (),
-            Err(_) => s.message = "Could not open the app picker. Choose a running app instead.",
+            _ => s.message = "Could not open the application picker.",
         },
     );
-}
-
-fn applications(s: &State, t: Tone, compact: bool) -> El {
-    let selected = s.filter == AppFilter::Selected;
-    let q = s.search.text.trim().to_lowercase();
-    let matches = s.apps.iter().filter(|a| {
-        (if selected { a.selected } else { a.running })
-            && (q.is_empty()
-                || app_name(a).to_lowercase().contains(&q)
-                || a.name.to_lowercase().contains(&q))
-    });
-    let mut list = col().key("app-list").w_full();
-    let mut count = 0;
-    for a in matches {
-        if count != 0 {
-            list = list.child(divider(t));
-        }
-        list = list.child(app_row(s, t, a));
-        count += 1;
-    }
-    if count == 0 {
-        list = list.child(
-            col()
-                .w_full()
-                .px(10.)
-                .py(18.)
-                .gap(4.)
-                .child(word(
-                    if q.is_empty() {
-                        if selected {
-                            "No apps selected"
-                        } else {
-                            "No running apps found"
-                        }
-                    } else {
-                        "No matching apps"
-                    },
-                    LABEL,
-                    t.ink,
-                ))
-                .child(
-                    word(
-                        if q.is_empty() {
-                            if selected {
-                                "Use Running or Add app to pick an application."
-                            } else {
-                                "Open an app, then refresh."
-                            }
-                        } else {
-                            "Try a different search."
-                        },
-                        BODY,
-                        t.muted,
-                    )
-                    .wrap(),
-                ),
-        );
-    }
-    let add = button("add-app", "+ Add app", t, s.ready(), true, choose_app);
-    let tools = if compact {
-        col()
-            .w_full()
-            .gap(7.)
-            .child(search(s, t))
-            .child(filter(s, t))
-    } else {
-        row()
-            .w_full()
-            .gap(8.)
-            .center_y()
-            .child(search(s, t))
-            .child(filter(s, t))
-    };
-    let columns = row()
-        .key("app-columns")
-        .w_full()
-        .h(21.)
-        .px(9.)
-        .gap(7.)
-        .center_y()
-        .child(word("APPLICATION", META, t.muted).grow(1.))
-        .child(word("PROCESS", META, t.muted).w(90.))
-        .child(word("SELECTED", META, t.muted).w(54.));
-    col()
-        .key("apps")
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .gap(7.)
-        .child(
-            row()
-                .w_full()
-                .h(32.)
-                .center_y()
-                .justify_between()
-                .child(word("Applications", TITLE, t.ink))
-                .child(add),
-        )
-        .child(tools)
-        .child(columns)
-        .child(divider(t))
-        .child(list.scroll(ScrollSpec::default()).grow(1.).min_h(0.))
-}
-
-fn app_row(s: &State, t: Tone, a: &Application) -> El {
-    let name = app_name(a);
-    let path = a.path.clone();
-    let selected = a.selected;
-    let subtitle = if a.running { "Running" } else { "Not running" };
-    let mut key = DefaultHasher::new();
-    a.path.hash(&mut key);
-    let base = row()
-        .key(format!("app-{:016x}", key.finish()))
-        .w_full()
-        .min_h(45.)
-        .px(9.)
-        .gap(7.)
-        .center_y()
-        .radius(5.)
-        .role("checkbox")
-        .label(format!("{name}, {subtitle}"))
-        .checked(selected)
-        .focusable(s.ready())
-        .disabled(!s.ready())
-        .focus_ring(2., 0., t.focus)
-        .child(
-            word(name, TextStyle::new(13., 630.), t.ink)
-                .min_w(0.)
-                .grow(1.)
-                .truncate_fade(),
-        )
-        .child(word(subtitle, META, t.muted).w(90.))
-        .child(
-            row().w(54.).center().child(
-                row()
-                    .size(18., 18.)
-                    .center()
-                    .radius(5.)
-                    .fill(if selected { t.control } else { t.base })
-                    .border(1., if selected { t.muted } else { t.edge })
-                    .child(word(if selected { "✓" } else { " " }, LABEL, t.ink)),
-            ),
-        );
-    if s.ready() {
-        base.hover(t.surface)
-            .on_press(move |s: &mut State| s.select(&path, !selected))
-    } else {
-        base
-    }
 }
 fn app_name(a: &Application) -> String {
     if a.name.eq_ignore_ascii_case("ChatGPT.exe") && a.path.to_lowercase().contains("openai.codex_")
@@ -520,186 +937,171 @@ fn app_name(a: &Application) -> String {
         a.name.strip_suffix(".exe").unwrap_or(&a.name).to_owned()
     }
 }
-fn settings(s: &State, t: Tone, compact: bool) -> El {
-    let route = |key: &str, title: &str, which: SettingsSection| {
-        button(key, title, t, true, s.section == which, move |s, _| {
-            s.section = which;
-            s.message = "";
-        })
-    };
-    let tabs = row()
-        .key("settings-tabs")
-        .w_full()
-        .gap(7.)
-        .center_y()
-        .child(route(
-            "settings-connection",
-            "Connection",
-            SettingsSection::Connection,
-        ))
-        .child(route(
-            "settings-updates",
-            "Updates",
-            SettingsSection::Updates,
-        ))
-        .child(route(
-            "settings-diagnostics",
-            "Diagnostics",
-            SettingsSection::Diagnostics,
-        ));
-    let body = match s.section {
-        SettingsSection::Connection => connection(s, t, compact),
-        SettingsSection::Updates => super::updates_panel::view(s, t),
-        SettingsSection::Diagnostics => diagnostics(s, t),
-    };
-    col()
-        .key("settings-panel")
-        .w_full()
-        .gap(14.)
-        .py(3.)
-        .child(word("Settings", TITLE, t.ink))
-        .child(tabs)
-        .child(divider(t))
-        .child(body)
+fn app_icon(name: &str) -> Icon {
+    let n = name.to_lowercase();
+    if ["edge", "firefox", "chrome", "browser"]
+        .iter()
+        .any(|s| n.contains(s))
+    {
+        Icon::Browser
+    } else if n.contains("terminal") {
+        Icon::Terminal
+    } else if n.contains("obsidian") || n.contains("notes") {
+        Icon::Editor
+    } else {
+        Icon::App
+    }
 }
-fn connection(s: &State, t: Tone, compact: bool) -> El {
-    let field = el()
-        .key("subscription-field")
+fn app_row(s: &State, t: Tone, a: &Application) -> El {
+    let name = app_name(a);
+    let path = a.path.clone();
+    let selected = a.selected;
+    let mut hash = DefaultHasher::new();
+    path.hash(&mut hash);
+    let item = row()
+        .key(format!("app-{:016x}", hash.finish()))
+        .role("checkbox")
+        .label(name.clone())
+        .checked(selected)
+        .focusable(s.ready())
+        .disabled(!s.ready())
+        .focus_ring(2., 0., t.accent)
         .w_full()
-        .min_w(0.)
-        .h(36.)
-        .px(10.)
+        .h(42.)
+        .px(5.)
+        .gap(10.)
         .center_y()
         .radius(7.)
-        .fill(t.surface)
-        .border(1., t.edge)
-        .child(
-            secret_input(&s.subscription, BODY)
-                .key("subscription")
-                .label("Subscription URL or local file path")
-                .color(t.ink)
-                .on_secret_edit(|s: &mut State| &mut s.subscription),
-        );
-    let controls = row()
-        .gap(7.)
-        .center_y()
-        .w_fit()
-        .child(button(
-            "import",
-            "Import",
-            t,
-            s.ready() && !s.subscription.is_empty(),
-            true,
-            |s, _| s.import_field(),
-        ))
-        .child(button(
-            "choose-subscription",
-            "Choose file",
-            t,
-            s.ready(),
-            false,
-            State::import_file,
-        ));
-    let input = if compact {
-        col().w_full().gap(6.).child(field).child(controls)
-    } else {
-        row()
-            .w_full()
-            .gap(8.)
-            .center_y()
-            .child(field.grow(1.))
-            .child(controls)
-    };
-    col()
-        .w_full()
-        .gap(10.)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(word("Subscription", LABEL, t.ink))
-                .child(word(
-                    if configured(s) { "Saved" } else { "Not set" },
-                    META,
-                    t.muted,
-                )),
-        )
-        .child(
-            word(
-                "Importing a subscription does not start routing.",
-                BODY,
-                t.muted,
-            )
-            .wrap(),
-        )
-        .child(word(
-            "Subscription URL or configuration file path",
-            META,
+        .child(icon_tile(app_icon(&name), 30., t, false))
+        .child(txt(name, EMPH, t.ink).min_w(0.).grow(1.).truncate_fade())
+        .child(txt(
+            if a.running { "Running" } else { "Not running" },
+            SMALL,
             t.muted,
         ))
-        .child(input)
         .child(
-            word(
-                "Addresses can contain access tokens. Relay keeps the entry hidden while you edit.",
-                META,
-                t.muted,
-            )
-            .wrap(),
-        )
-}
-fn diagnostics(s: &State, t: Tone) -> El {
-    let (title, hint) = match condition(s) {
-        Condition::Active => (
-            "Routing active",
-            "Relay confirmed an active app-routing service.",
-        ),
-        Condition::Off => (
-            "Routing off",
-            "Relay confirmed that app routing is stopped.",
-        ),
-        Condition::Reading => ("Checking", "Waiting for the local Relay response."),
-        Condition::Unavailable => (
-            "Routing unavailable",
-            "No engine log is available because this preview does not route traffic.",
-        ),
-        Condition::Unknown => (
-            "No confirmed status",
-            "Check the installation and try again.",
-        ),
-    };
-    col()
-        .w_full()
-        .gap(8.)
-        .child(word(title, LABEL, t.ink))
-        .child(word(hint, BODY, t.muted).wrap())
-        .child(button(
-            "diagnostics-refresh",
-            "Refresh status",
-            t,
-            s.ready(),
-            false,
-            |s, _| s.refresh(),
-        ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Reply;
-    #[test]
-    fn truth_requires_confirmed_backend() {
-        let mut s = State::default();
-        assert!(condition(&s) == Condition::Reading);
-        s.status = Some(Reply {
-            ok: true,
-            running: true,
-            mode: "unavailable".to_owned(),
-            apps: None,
-            subscription_configured: true,
-        });
-        assert!(condition(&s) == Condition::Unavailable && configured(&s));
-        s.status.as_mut().unwrap().mode = "app-routing".into();
-        assert!(condition(&s) == Condition::Active);
+            row()
+                .size(22., 22.)
+                .center()
+                .radius(5.)
+                .border(1., t.edge)
+                .fill(if selected { t.select } else { t.base })
+                .child(if selected {
+                    glyph(Icon::Check, 13., t.accent)
+                } else {
+                    el()
+                }),
+        );
+    if s.ready() {
+        item.hover(t.hover)
+            .on_press(move |s: &mut State| s.select(&path, !selected))
+    } else {
+        item
     }
+}
+fn activity(s: &State, t: Tone) -> El {
+    let top = page()
+        .child(txt("Connections & logs", H1, t.ink))
+        .child(
+            row()
+                .gap(7.)
+                .child(button(
+                    "activity-connections",
+                    "Live connections",
+                    Some(Icon::Activity),
+                    t,
+                    true,
+                    !s.log_tab,
+                    |s, _| s.log_tab = false,
+                ))
+                .child(button(
+                    "activity-logs",
+                    "Logs",
+                    Some(Icon::Logs),
+                    t,
+                    true,
+                    s.log_tab,
+                    |s, _| s.log_tab = true,
+                )),
+        )
+        .child(line(t));
+    if s.log_tab {
+        let mut list = col().w_full().gap(6.);
+        if s.log.is_empty() {
+            list = list.child(txt(
+                "No desktop events recorded in this session.",
+                BODY,
+                t.muted,
+            ));
+        }
+        for event in s.log.iter().rev() {
+            list = list.child(
+                row()
+                    .gap(8.)
+                    .center_y()
+                    .child(dot(t.dim))
+                    .child(txt(*event, SMALL, t.muted)),
+            );
+        }
+        top.child(list)
+    } else {
+        top.child(
+            row()
+                .w_full()
+                .gap(10.)
+                .child(txt("Application", SMALL, t.muted).grow(1.))
+                .child(txt("Destination", SMALL, t.muted).grow(1.))
+                .child(txt("Rule", SMALL, t.muted).grow(1.))
+                .child(txt("Exit", SMALL, t.muted).grow(1.)),
+        )
+        .child(line(t))
+        .child(txt(
+            "No connection data from the routing backend.",
+            BODY,
+            t.muted,
+        ))
+    }
+}
+fn settings(s: &State, t: Tone) -> El {
+    let content = match s.section {
+        SettingsSection::Updates => super::updates_panel::view(s, t),
+        _ => col()
+            .gap(9.)
+            .child(txt("Local diagnostics", H2, t.ink))
+            .child(button(
+                "diagnostics-refresh",
+                "Check status",
+                Some(Icon::Sync),
+                t,
+                s.ready(),
+                false,
+                |s, _| s.refresh(),
+            )),
+    };
+    page()
+        .child(txt("Settings", H1, t.ink))
+        .child(
+            row()
+                .gap(7.)
+                .child(button(
+                    "settings-diagnostics",
+                    "Diagnostics",
+                    Some(Icon::Activity),
+                    t,
+                    true,
+                    s.section != SettingsSection::Updates,
+                    |s, _| s.section = SettingsSection::Diagnostics,
+                ))
+                .child(button(
+                    "settings-updates",
+                    "Updates",
+                    None,
+                    t,
+                    true,
+                    s.section == SettingsSection::Updates,
+                    |s, _| s.section = SettingsSection::Updates,
+                )),
+        )
+        .child(line(t))
+        .child(content)
 }

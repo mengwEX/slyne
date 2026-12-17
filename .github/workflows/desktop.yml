@@ -3,7 +3,7 @@ on:
   pull_request:
     paths: ['desktop/**', 'packaging/*desktop*', 'src/**', 'tests/**', 'Cargo.*', '.github/workflows/desktop.yml']
   push:
-    branches: ['desktop-integration', 'work/relay-redesign']
+    branches: ['desktop-integration', 'work/relay-redesign', 'work/relay-workspace-shell']
   workflow_dispatch:
 permissions:
   contents: read

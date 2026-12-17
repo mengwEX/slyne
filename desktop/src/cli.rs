@@ -17,6 +17,26 @@ pub struct Application {
     pub running: bool,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct Source {
+    pub id: String,
+    pub label: String,
+    pub nodes: Vec<Node>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Node {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct NodeSelection {
+    pub source_id: String,
+    pub node_id: String,
+    pub state: String,
+}
+
 #[derive(Default, Debug, Deserialize)]
 pub struct Reply {
     pub ok: bool,
@@ -27,6 +47,8 @@ pub struct Reply {
     pub apps: Option<Vec<Application>>,
     #[serde(default)]
     pub subscription_configured: bool,
+    pub sources: Option<Vec<Source>>,
+    pub selection: Option<NodeSelection>,
 }
 
 impl Reply {
@@ -196,6 +218,25 @@ mod tests {
                 .unwrap()
                 .active()
         );
+    }
+
+    #[test]
+    fn sources_share_a_node_label_without_sharing_selection_identity() {
+        let reply: Reply = serde_json::from_str(
+            r#"{
+            "ok":true,"applied_live":false,"sources":[
+              {"id":"work","label":"Work","nodes":[{"id":"abc","label":"Central"}]},
+              {"id":"personal","label":"Personal","nodes":[{"id":"abc","label":"Central"}]}
+            ],"selection":{"source_id":"personal","node_id":"abc","state":"available"}
+        }"#,
+        )
+        .unwrap();
+        assert!(!reply.active());
+        let sources = reply.sources.unwrap();
+        assert_eq!(sources[0].nodes[0].label, sources[1].nodes[0].label);
+        let saved = reply.selection.unwrap();
+        assert_eq!(saved.source_id, sources[1].id);
+        assert_ne!(saved.source_id, sources[0].id);
     }
 
     #[cfg(unix)]
