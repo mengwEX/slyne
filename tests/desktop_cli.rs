@@ -9,7 +9,11 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 
 fn desktop(config: &Path, action: &str, input: Option<Value>) -> (bool, Value) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_relay-rs"))
+    invoke_companion(Path::new(env!("CARGO_BIN_EXE_relay-rs")), config, action, input)
+}
+
+fn invoke_companion(exe: &Path, config: &Path, action: &str, input: Option<Value>) -> (bool, Value) {
+    let mut child = Command::new(exe)
         .arg("--config")
         .arg(config)
         .args(["desktop", action])
@@ -113,14 +117,27 @@ fn signed_private_update_round_trips_via_companion_cli() {
     let config = dir.path().join("relay.toml");
     let manifest = dir.path().join("manifest.json");
     let package = dir.path().join("relay-rs-0.2.2-windows-x64-desktop-preview.msi");
-    let bytes = b"non-executable ABI test fixture";
-    fs::write(&package, bytes).unwrap();
+    let fixture = std::env::var_os("RELAY_TEST_NEXT_PREVIEW_MSI");
+    let installed = std::env::var_os("RELAY_TEST_INSTALLED_PREVIEW_CLI");
+    assert_eq!(fixture.is_some(), installed.is_some(), "pass both CI fixture paths");
+    let exe = installed.as_deref().map(Path::new)
+        .unwrap_or_else(|| Path::new(env!("CARGO_BIN_EXE_relay-rs")));
+    let bytes = match fixture {
+        Some(path) => {
+            let payload = fs::read(path).unwrap();
+            assert!(payload.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
+            payload
+        }
+        None => b"non-executable ABI test fixture".to_vec(),
+    };
+    fs::write(&package, &bytes).unwrap();
+    let desktop = |config: &Path, action: &str, input| invoke_companion(exe, config, action, input);
     let key = Ed25519KeyPair::from_seed_unchecked(&[8u8; 32]).unwrap();
     let document = json!({
         "schema":1,"channel":"preview","target":"windows-x64-msi",
         "upgrade_code":"c68b50af-07d5-4cc9-938f-372def61e483","version":"0.2.2",
         "installer_name":package.file_name().unwrap().to_str().unwrap(),
-        "installer_sha256":hex(digest::digest(&digest::SHA256, bytes).as_ref()),
+        "installer_sha256":hex(digest::digest(&digest::SHA256, &bytes).as_ref()),
         "installer_size":bytes.len(),
     }).to_string();
     let signature = hex(key.sign(document.as_bytes()).as_ref());

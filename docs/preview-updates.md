@@ -64,3 +64,5 @@ document text into the envelope. Do not parse and reserialize the
 document after signing. Share a securely confirmed raw 32-byte public
 key in hex over a separate channel; do not send the private key. GitHub
 repository access alone does not establish the update signing key.
+
+The Windows packaging CI also signs and stages a genuine next-version WiX MSI offline using a throwaway test key and the installed Preview companion, verifies exact bytes, and refuses tampering. It never executes the staged candidate and does not distribute the test key as update trust.

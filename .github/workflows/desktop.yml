@@ -71,6 +71,18 @@ jobs:
             if ((Get-FileHash $legacyConfig).Hash -ne $legacyConfigHash -or (Get-FileHash $previewConfig).Hash -ne $previewConfigHash -or (Get-FileHash $legacyTrust).Hash -ne $legacyTrustHash) { throw 'Preview upgrade changed user settings' }
             $update = (& $cli desktop update-check | ConvertFrom-Json)
             if (-not $update.ok -or $update.current_version -ne $version -or $update.update_state -ne 'not_configured' -or $update.auto_install) { throw 'Installed update status failed' }
+            # Sign and stage the bytes of a genuine next-version WiX package with a test-only key.
+            # The destination is a temporary test profile; the staged candidate must never run.
+            $candidate = Join-Path $env:RUNNER_TEMP 'relay-signed-update-candidate.msi'
+            & ./.wix/wix.exe build -arch x64 -d "Version=0.2.2" -d "Cli=$cli" -d "Desktop=$desktop" -o $candidate packaging/relay-desktop.wxs
+            $env:RELAY_TEST_NEXT_PREVIEW_MSI = $candidate
+            $env:RELAY_TEST_INSTALLED_PREVIEW_CLI = $cli
+            try {
+              cargo +stable test --locked --test desktop_cli signed_private_update_round_trips_via_companion_cli -- --exact
+            } finally {
+              Remove-Item Env:RELAY_TEST_NEXT_PREVIEW_MSI
+              Remove-Item Env:RELAY_TEST_INSTALLED_PREVIEW_CLI
+            }
             $status = (& $cli --config desktop-empty.toml desktop status | ConvertFrom-Json)
             if (-not $status.ok -or $status.running) { throw 'Installed CLI status failed' }
           } finally {
