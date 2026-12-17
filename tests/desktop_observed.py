@@ -67,12 +67,12 @@ def run(a):
                             assert fx.exact(f,len(fx.MESSAGE))==fx.MESSAGE
                 ten=threading.Thread(target=generate,daemon=True);ten.start()
                 try:
-                    overview=show([],"overview-observed",2.4)
+                    overview=show([],"overview-observed",7.0)
                     rates=[x for x in overview if re.fullmatch(r"[0-9.]+ (?:[KMGT]i)?B/s",x)]
                     assert len(rates)==2 and all(float(r.split()[0])>0 for r in rates),overview
-                    assert "Local listener observed" in overview,overview
+                    assert {"Local listener observed","Now","−60 s"}<=set(overview),overview
                     connections=show(activity,"activity-observed",2.4)
-                    assert {"Direct","IP range","Proxy","Domain suffix","Local Relay listener only"} <= set(connections),connections
+                    assert {"Direct","IP range","Proxy","Domain suffix","Local Slyne listener only"} <= set(connections),connections
                     values=[x for x in connections if re.fullmatch(r"[0-9.]+ (?:[KMGT]i)?B",x)]
                     assert len(values)>=4 and all(float(r.split()[0])>0 for r in values),connections
                 finally: stop.set();ten.join(timeout=4)
@@ -91,7 +91,7 @@ def run(a):
                 try:proc.wait(8)
                 except subprocess.TimeoutExpired:proc.kill();proc.wait()
         ended=show(activity,"activity-stopped",1.3)
-        assert "The local Relay listener has stopped." in ended and "Domain suffix" not in ended,ended
+        assert "The local Slyne listener has stopped." in ended and "Domain suffix" not in ended,ended
         print("PASS: GUI -> installed-layout companion -> owned Mihomo: rate",rates,"route bytes",values,"redacted TCP event and stopped/not-enabled contrast")
 if __name__=="__main__":
     p=argparse.ArgumentParser()

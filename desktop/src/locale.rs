@@ -43,7 +43,52 @@ impl Locale {
             return source;
         }
         match source {
-            "Overview" => "总览",
+            "Overview" => "概览",
+            "Traffic & logs" => "连接与日志",
+            "Collecting the first samples…" => "正在收集首批样本…",
+            "−60 s" => "−60 秒",
+            "Now" => "现在",
+            "Reload source list" => "重新读取来源",
+            "Proxy sources" => "代理源",
+            "Source" => "来源",
+            "Source details" => "来源详情",
+            "Remaining / total" => "剩余 / 总量",
+            "Choose an exit" => "选择出口",
+            "Preferred exit" => "首选出口",
+            "App capture unavailable" => "未接管应用",
+            "App routing on" => "应用分流已开启",
+            "App routing off" => "应用分流已关闭",
+            "App routing unverified" => "应用分流状态未确认",
+            "Checking app routing" => "正在检查应用分流",
+            "Saved node missing" => "原节点已不存在",
+            "Saved node no longer in source" => "原选节点已从代理源移除",
+            "Source reports no remaining data" => "代理源报告：套餐流量已用完",
+            "Source reports this plan has expired" => "代理源报告：套餐已到期",
+            "Cancel" => "取消",
+            "View nodes" => "查看节点",
+            "This companion does not report plan information." => "连接的后端不提供套餐信息。",
+            "The connected companion does not expose nodes." => "连接的后端不提供节点列表。",
+            "Manage sources" => "管理代理源",
+            "Add a source to see its nodes." => "添加代理源后即可查看节点。",
+            "Find a node or source" => "搜索节点或代理源",
+            "All sources" => "全部来源",
+            "Filter by source" => "按代理源筛选",
+            "Clear" => "清除",
+            "Node" => "节点",
+            "No matching nodes." => "没有匹配的节点。",
+            "Saved" => "已保存",
+            "Saved preference; the running exit is not verified here." => {
+                "这里仅保存首选项，不表示当前运行中的出口已切换。"
+            }
+            "Checking listener observations" => "正在检查本地监听状态",
+            "No machine-wide traffic is measured." => "不会统计整台电脑的流量。",
+            "Last 60 s" => "最近 60 秒",
+            "Observed download and upload over the last minute" => "最近一分钟实际观测的上下行速率",
+            "Only traffic that enters the local listener is measured." => {
+                "只统计实际进入本地监听器的流量。"
+            }
+            "Open Slyne" => "打开 Slyne",
+            "Slyne Preview" => "Slyne 预览版",
             "Sources & nodes" => "订阅与节点",
             "Rules" => "分流规则",
             "Activity" => "活动",
@@ -51,15 +96,15 @@ impl Locale {
             "Routing on" => "分流已启用",
             "Routing off" => "分流已关闭",
             "Routing unavailable" => "分流不可用",
-            "Checking Relay" => "正在检查",
+            "Checking Slyne" => "正在检查",
             "Status unknown" => "状态未知",
-            "Relay is accepting eligible new connections." => "Relay 正在接收符合规则的新连接。",
-            "No traffic is being routed through Relay." => "目前没有流量经过 Relay。",
+            "Slyne is accepting eligible new connections." => "Slyne 正在接收符合规则的新连接。",
+            "No traffic is being routed through Slyne." => "目前没有流量经过 Slyne。",
             "This build saves setup but cannot route traffic." => {
                 "当前版本可以保存配置，但不会接管流量。"
             }
             "Waiting for the local companion." => "正在连接本地服务。",
-            "Relay could not verify the routing service." => "无法确认分流服务状态。",
+            "Slyne could not verify the routing service." => "无法确认分流服务状态。",
             "Stop routing" => "停止分流",
             "Start routing" => "启动分流",
             "Set up a source" => "添加订阅",
@@ -106,11 +151,11 @@ impl Locale {
             "Import URL" => "导入地址",
             "Choose file" => "选择文件",
             "Refresh" => "刷新",
-            "Add source" | "Add a source" => "添加订阅",
+            "Add source" | "Add a source" => "添加来源",
             "Name this source, then choose its subscription file." => {
                 "为订阅命名，然后选择订阅文件。"
             }
-            "Source name" => "订阅名称",
+            "Source name" => "来源名称",
             "Replace file" => "替换文件",
             "Preferred exit · saved, not applied" => "首选出口 · 已保存，未生效",
             "No supported nodes in this source." => "该订阅没有受支持的节点。",
@@ -151,9 +196,9 @@ impl Locale {
             "App routing unavailable" => "应用分流不可用",
             "This build does not take over app traffic." => "当前版本不会接管应用流量。",
             "Local listener observed" => "已检测到本地代理",
-            "Local Relay listener only" => "仅显示 Relay 本地代理的流量",
+            "Local Slyne listener only" => "仅显示 Slyne 本地代理的流量",
             "Engine diagnostics are not enabled." => "未开启引擎诊断。",
-            "The local Relay listener has stopped." => "Relay 本地代理已停止。",
+            "The local Slyne listener has stopped." => "Slyne 本地代理已停止。",
             "No verified local listener data." => "未取得已验证的本地代理数据。",
             "Waiting for local listener diagnostics." => "正在查询本地代理诊断。",
             "Engine samples" => "引擎日志",
@@ -177,7 +222,7 @@ impl Locale {
             "IP range" => "IP 网段",
             "Region" => "地区",
             "Default" => "默认",
-            "No open connections in Relay." => "Relay 当前没有打开的连接。",
+            "No open connections in Slyne." => "Slyne 当前没有打开的连接。",
             "Appearance" => "外观",
             "Language" => "语言",
             "Enter a subscription address or choose a local file." => {
@@ -186,7 +231,7 @@ impl Locale {
             "Use one subscription address or local file path." => {
                 "一次只能输入一个订阅地址或文件路径。"
             }
-            "Import a Relay subscription" => "导入 Relay 订阅",
+            "Import a Slyne subscription" => "导入 Slyne 订阅",
             "Use a file path that can be represented as text." => "请选择可识别的文件路径。",
             "Could not open the file chooser. You can paste a local path instead." => {
                 "无法打开文件选择窗口。可以改为粘贴文件路径。"
@@ -197,7 +242,7 @@ impl Locale {
             "Choose a subscription file" => "选择订阅文件",
             "Choose an absolute file path." => "请选择完整文件路径。",
             "Could not open the file chooser." => "无法打开文件选择窗口。",
-            "The Relay command-line companion is unavailable." => "无法连接 Relay 命令行组件。",
+            "The Slyne command-line companion is unavailable." => "无法连接 Slyne 命令行组件。",
             "Working…" => "正在处理…",
             "App routing is unavailable on this installation." => "当前版本不能接管应用流量。",
             "App routing was requested." => "已请求启动应用分流。",
@@ -206,30 +251,28 @@ impl Locale {
             "Source saved." => "订阅已保存。",
             "Node preference saved." => "首选节点已保存。",
             "Selection saved." => "应用选择已保存。",
-            "Relay could not complete this request." => "Relay 无法完成此操作。",
+            "Slyne could not complete this request." => "Slyne 无法完成此操作。",
             "Could not refresh the application list." => "无法刷新应用列表。",
-            "Could not reach Relay." => "无法连接 Relay。",
-            "Open Relay RS" => "打开 Relay RS",
+            "Could not reach Slyne." => "无法连接 Slyne。",
             "Stop routing and quit" => "停止分流并退出",
-            "Relay RS Preview" => "Relay RS 预览版",
             "Could not encode the request." => "无法封装本次请求。",
             "Could not locate the installed app." => "找不到已安装的应用。",
-            "The Relay command-line companion is missing. Reinstall Relay RS." => {
-                "缺少 Relay 命令行组件。请重新安装 Relay RS。"
+            "The Slyne command-line companion is missing. Reinstall Slyne." => {
+                "缺少 Slyne 命令行组件。请重新安装 Slyne。"
             }
-            "Could not launch the Relay companion." => "无法启动 Relay 命令行组件。",
-            "Could not read the Relay companion's exit status." => {
-                "无法读取 Relay 命令行组件的运行结果。"
+            "Could not launch the Slyne companion." => "无法启动 Slyne 命令行组件。",
+            "Could not read the Slyne companion's exit status." => {
+                "无法读取 Slyne 命令行组件的运行结果。"
             }
-            "The Relay companion did not respond in time." => "Relay 命令行组件响应超时。",
-            "Could not write to the Relay companion." => "无法向 Relay 命令行组件发送请求。",
-            "Could not read the Relay companion response." => "无法读取 Relay 命令行组件的响应。",
-            "The Relay companion returned too much data." => "Relay 命令行组件返回的数据过多。",
-            "Invalid response from the Relay companion. Update both together." => {
-                "Relay 命令行组件的响应不兼容。请同时更新应用和组件。"
+            "The Slyne companion did not respond in time." => "Slyne 命令行组件响应超时。",
+            "Could not write to the Slyne companion." => "无法向 Slyne 命令行组件发送请求。",
+            "Could not read the Slyne companion response." => "无法读取 Slyne 命令行组件的响应。",
+            "The Slyne companion returned too much data." => "Slyne 命令行组件返回的数据过多。",
+            "Invalid response from the Slyne companion. Update both together." => {
+                "Slyne 命令行组件的响应不兼容。请同时更新应用和组件。"
             }
-            "The Relay companion exited unexpectedly." => "Relay 命令行组件意外退出。",
-            "Could not locate the Relay configuration." => "找不到 Relay 配置。",
+            "The Slyne companion exited unexpectedly." => "Slyne 命令行组件意外退出。",
+            "Could not locate the Slyne configuration." => "找不到 Slyne 配置。",
             value => value,
         }
     }
@@ -264,8 +307,8 @@ mod tests {
         assert_eq!(lang.text("Sources & nodes"), "订阅与节点");
         assert_eq!(lang.text("Node preference saved."), "首选节点已保存。");
         assert_eq!(
-            lang.text("The Relay companion did not respond in time."),
-            "Relay 命令行组件响应超时。"
+            lang.text("The Slyne companion did not respond in time."),
+            "Slyne 命令行组件响应超时。"
         );
         assert_eq!(Locale::English.text("Settings"), "Settings");
     }

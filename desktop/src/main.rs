@@ -20,6 +20,7 @@ use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Overview,
+    Nodes,
     Sources,
     Rules,
     Activity,
@@ -46,6 +47,10 @@ struct State {
     log: Vec<&'static str>,
     engine_log: Vec<telemetry::EngineEvent>,
     traffic: Option<Reply>,
+    history: std::collections::VecDeque<(std::time::Instant, telemetry::Rate)>,
+    node_filter: Option<String>,
+    node_filter_open: bool,
+    node_search: rune::TextEdit,
     telemetry_state: Option<telemetry::State>,
     telemetry_in_flight: bool,
     telemetry_scheduled: bool,
@@ -81,6 +86,10 @@ impl Default for State {
             log: vec![],
             engine_log: vec![],
             traffic: None,
+            history: Default::default(),
+            node_filter: None,
+            node_filter_open: false,
+            node_search: rune::TextEdit::new(""),
             telemetry_state: None,
             telemetry_in_flight: false,
             telemetry_scheduled: false,
@@ -140,6 +149,7 @@ impl State {
         if self.screen != to {
             self.screen = to;
             self.traffic = None;
+            self.history.clear();
             self.telemetry_state = None;
             self.subscription = SecretInput::new("");
             self.message = "";
@@ -173,6 +183,7 @@ impl State {
             self.poll_telemetry();
         } else {
             self.traffic = None;
+            self.history.clear();
             self.telemetry_state = None;
         }
     }
@@ -207,7 +218,19 @@ impl State {
                 s.telemetry_state = Some(state);
                 if state == telemetry::State::Observed {
                     match panel {
-                        telemetry::Panel::Traffic => s.traffic = result,
+                        telemetry::Panel::Traffic => {
+                            if let Some(r) = result.as_ref().and_then(|v| v.rate.as_ref()) {
+                                let now = std::time::Instant::now();
+                                while s.history.front().is_some_and(|(at, _)| {
+                                    now.saturating_duration_since(*at) > Duration::from_secs(60)
+                                }) || s.history.len() >= 64
+                                {
+                                    s.history.pop_front();
+                                }
+                                s.history.push_back((now, r.clone()));
+                            }
+                            s.traffic = result;
+                        }
                         telemetry::Panel::EngineLog => {
                             if let Some(reply) = result {
                                 s.engine_log.extend(reply.events.into_iter().take(24));
@@ -227,6 +250,7 @@ impl State {
                         });
                     });
                 } else {
+                    s.history.clear();
                     s.traffic = None;
                 }
             });
@@ -264,7 +288,7 @@ impl State {
     fn import_file(&mut self, tx: &mut Tx) {
         tx.open_file(
             FileDialogOptions {
-                title: Locale::system().text("Import a Relay subscription").into(),
+                title: Locale::system().text("Import a Slyne subscription").into(),
                 ..FileDialogOptions::default()
             }
             .add_to_recent(false),
@@ -393,7 +417,7 @@ impl State {
             return;
         }
         let (Some(app), Some(cli)) = (self.app.clone(), self.cli.clone()) else {
-            self.message = "The Relay command-line companion is unavailable.";
+            self.message = "The Slyne command-line companion is unavailable.";
             return;
         };
         self.busy = true;
@@ -443,7 +467,7 @@ impl State {
             (Ok(_), Job::SelectNode) if success => "Node preference saved.",
             (Ok(_), Job::Select) if success => "Selection saved.",
             (Ok(_), Job::Refresh | Job::Quit) if success => "",
-            (Ok(_), _) => "Relay could not complete this request.",
+            (Ok(_), _) => "Slyne could not complete this request.",
         };
         if !self.message.is_empty() && self.message != "Working…" {
             if self.log.len() >= 96 {
@@ -519,9 +543,9 @@ fn main() {
     let packaged_preview = cfg!(target_os = "windows")
         && option_env!("RELAY_DESKTOP_WINDOWS_PACKAGE_PREVIEW").is_some();
     let (app_id, app_name) = if packaged_preview {
-        ("io.relayrs.desktop.preview", "Relay RS Preview")
+        ("io.relayrs.desktop.preview", "Slyne Preview")
     } else {
-        ("io.relayrs.desktop", "Relay RS")
+        ("io.relayrs.desktop", "Slyne")
     };
     let lang = Locale::system();
     let app_name = lang.text(app_name);
@@ -623,21 +647,21 @@ fn main() {
                 ("failed", |s| {
                     preview_fixture(s, "unavailable", false, false);
                     s.status = None;
-                    s.message = "Could not reach Relay.";
+                    s.message = "Could not reach Slyne.";
                 }),
             ]
         } else {
             &[]
         },
         min_size: Some((675.0, 480.0)),
-        ..AppSpec::new(app_name, (900.0, 620.0), State::default, ui::view)
+        ..AppSpec::new(app_name, (1024.0, 680.0), State::default, ui::view)
     })
     .on_visibility(|s, visible, _| s.set_foreground(visible))
     .on_close_request(|s, tx| {
         s.set_foreground(false);
         if s.tray_ready {
             s.subscription = SecretInput::new("");
-            // Closing releases the window; the process and the Relay service remain alive.
+            // Closing releases the window; the process and the Slyne service remain alive.
             CloseResponse::Close
         } else {
             if s.request_quit() == QuitResponse::Quit {
@@ -683,7 +707,7 @@ fn main() {
         TraySpec::new(app_id, app_name, brand::tray_icon())
             .tooltip(app_name)
             .menu(vec![
-                TrayItem::action("open", lang.text("Open Relay RS")),
+                TrayItem::action("open", lang.text("Open Slyne")),
                 TrayItem::Separator,
                 TrayItem::action("quit", lang.text("Stop routing and quit")),
             ]),

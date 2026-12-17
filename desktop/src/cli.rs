@@ -1,4 +1,4 @@
-//! The window talks only to the installed Relay companion, never to the network.
+//! The window talks only to the installed Slyne companion, never to the network.
 use serde::Deserialize;
 use std::{
     io::{Read, Write},
@@ -104,7 +104,7 @@ impl Cli {
         };
         let binary = exe.with_file_name(name);
         if !binary.is_file() {
-            return Err("The Relay command-line companion is missing. Reinstall Relay RS.");
+            return Err("The Slyne command-line companion is missing. Reinstall Slyne.");
         }
         Ok(Self { binary, config })
     }
@@ -115,7 +115,7 @@ impl Cli {
 
     fn call_with_timeout(&self, call: Call, timeout: Duration) -> Result<Reply, &'static str> {
         if !self.binary.is_file() {
-            return Err("The Relay command-line companion is missing. Reinstall Relay RS.");
+            return Err("The Slyne command-line companion is missing. Reinstall Slyne.");
         }
         let mut command = Command::new(&self.binary);
         if let Some(path) = &self.config {
@@ -140,7 +140,7 @@ impl Cli {
 
         let mut child = command
             .spawn()
-            .map_err(|_| "Could not launch the Relay companion.")?;
+            .map_err(|_| "Could not launch the Slyne companion.")?;
         // Both pipes are serviced while the deadline is running. No terminal or argument
         // contains the subscription, and stdout/stderr are never shown or logged.
         let out = child.stdout.take().expect("piped stdout");
@@ -162,7 +162,7 @@ impl Cli {
                     Err(_) => {
                         let _ = child.kill();
                         let _ = child.wait();
-                        return Err("Could not read the Relay companion's exit status.");
+                        return Err("Could not read the Slyne companion's exit status.");
                     }
                 }
             }
@@ -177,27 +177,27 @@ impl Cli {
                     let _ = child.kill();
                     let _ = child.wait();
                 }
-                return Err("The Relay companion did not respond in time.");
+                return Err("The Slyne companion did not respond in time.");
             }
             thread::sleep(Duration::from_millis(15));
         }
         if let Some(writer) = writer {
             writer
                 .join()
-                .map_err(|_| "Could not write to the Relay companion.")?
-                .map_err(|_| "Could not write to the Relay companion.")?;
+                .map_err(|_| "Could not write to the Slyne companion.")?
+                .map_err(|_| "Could not write to the Slyne companion.")?;
         }
         let bytes = reader
             .join()
-            .map_err(|_| "Could not read the Relay companion response.")?
-            .map_err(|_| "Could not read the Relay companion response.")?;
+            .map_err(|_| "Could not read the Slyne companion response.")?
+            .map_err(|_| "Could not read the Slyne companion response.")?;
         if bytes.len() as u64 > OUTPUT_LIMIT {
-            return Err("The Relay companion returned too much data.");
+            return Err("The Slyne companion returned too much data.");
         }
         let reply: Reply = serde_json::from_slice(&bytes)
-            .map_err(|_| "Invalid response from the Relay companion. Update both together.")?;
+            .map_err(|_| "Invalid response from the Slyne companion. Update both together.")?;
         if !exit.is_some_and(|status| status.success()) && reply.ok {
-            return Err("The Relay companion exited unexpectedly.");
+            return Err("The Slyne companion exited unexpectedly.");
         }
         Ok(reply)
     }
@@ -209,7 +209,7 @@ fn absolute_config(path: &Path) -> Result<PathBuf, &'static str> {
     }
     std::env::current_dir()
         .map(|cwd| cwd.join(path))
-        .map_err(|_| "Could not locate the Relay configuration.")
+        .map_err(|_| "Could not locate the Slyne configuration.")
 }
 
 #[cfg(test)]

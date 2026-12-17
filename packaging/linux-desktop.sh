@@ -26,7 +26,7 @@ Maintainer: Meng Wang <mengw.ex@gmail.com>
 Section: net
 Priority: optional
 Depends: libc6 (>= 2.35), libxkbcommon0, libvulkan1
-Homepage: https://github.com/mengwEX/relay-rs
+Homepage: https://github.com/mengwEX/slyne
 Description: Per-application proxy desktop and CLI
  Native window and agent-friendly command line.
 CONTROL

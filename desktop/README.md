@@ -1,10 +1,12 @@
-# Relay RS native desktop
+# Slyne native desktop
 
-This is the native (no WebView) Relay RS window and system tray. Build with a stable Rust toolchain:
+This is the native (no WebView) Slyne window and system tray. Build with a stable Rust toolchain:
 
 ```sh
 cargo build --release --locked --manifest-path desktop/Cargo.toml
 ```
+
+[Native user journeys and repeatable checks](../docs/desktop-workflows.md)
 
 The overview separates routing status, saved selection, and connection settings.
 Settings shows Connection, Updates, and Diagnostics without adding unrelated actions to the overview.
