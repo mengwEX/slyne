@@ -67,7 +67,7 @@ jobs:
           cargo +stable build --locked --release --target aarch64-apple-darwin
           cargo +stable build --locked --release --target x86_64-apple-darwin
           lipo -create target/{aarch64,x86_64}-apple-darwin/release/relay-rs -output portable/relay-rs
-          lipo -verify_arch arm64 x86_64 portable/relay-rs
+          lipo portable/relay-rs -verify_arch arm64 x86_64
           packaging/macos.sh portable/relay-rs "$VERSION" "dist/relay-rs-$VERSION-macos-universal.pkg"
           pkgutil --expand-full "dist/relay-rs-$VERSION-macos-universal.pkg" unpacked
           extracted=$(find unpacked -type f -path '*/usr/local/bin/relay-rs' -print -quit)
