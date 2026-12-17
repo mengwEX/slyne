@@ -27,6 +27,8 @@ The first checks two same-named nodes, file replacement, preference persistence,
 
 The browser-policy test commits a real rule via the native UI. It then uses **the same saved profile** (not a test rewrite) to generate a PAC, connects one new disposable Chromium instance explicitly and checks two hostnames resolving to the same loopback IP against independent HTTP and SOCKS observations. Only the proxy-marked host reaches the gateway; the other only reaches the direct origin. The form does not reconfigure browsers already running, other apps, the operating system, or games. No personal browser data or provider subscription is required.
 
+[Separate HTTPS browser acceptance](browser-https-acceptance.md) checks the same profile contract with a real TLS origin, no interception, an untrusted certificate, a failed SOCKS connection and a stopped listener.
+
 The backend contract used by the rule test is present at `1632e730c6fe8ebc323435aeae427515d08cbb38` or a compatible descendant. An older companion without this contract must not show fake save or apply results.
 
 ## Source refresh acceptance
