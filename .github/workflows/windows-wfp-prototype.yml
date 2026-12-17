@@ -19,7 +19,9 @@ jobs:
       - name: Build Windows SDK controller and exercise read-only app ID lookup
         shell: cmd
         run: |
-          for /f "usebackq delims=" %%I in (\`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath\`) do set "VSROOT=%%I"
+          "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath > vs-root.txt
+          set /p "VSROOT="<vs-root.txt
+          if not defined VSROOT exit /b 1
           call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
           if errorlevel 1 exit /b 1
           cl /nologo /W4 /std:c11 /DRELAY_WFP_PROBE_TEST platform\windows\wfp\backend-wfp.c /Fe:wfp-probe.exe fwpuclnt.lib
