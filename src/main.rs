@@ -246,9 +246,10 @@ fn execute(args: Args) -> Result<()> {
     let stopping = Arc::new(AtomicBool::new(false));
     let signal = stopping.clone();
     ctrlc::set_handler(move || signal.store(true, Ordering::SeqCst))?;
-    if diagnostics.is_some() {
-        core.stdout(Stdio::null()).stderr(Stdio::null());
-    }
+    // Engine logs can include raw browser destinations, node endpoints and local
+    // paths even on a normal upstream refusal. Never forward them by default.
+    // Explicit desktop diagnostics expose only redacted, scoped observations.
+    core.stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = core.spawn().context("无法启动 Mihomo")?;
     let start = Instant::now();
     while TcpStream::connect_timeout(&socket.into(), Duration::from_millis(100)).is_err() {

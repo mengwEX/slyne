@@ -26,7 +26,9 @@ new installers, or replace the native UI. Use the desktop's **same explicit**
    own engine. `desktop diagnostics` observes only traffic that *traverses that listener*.
    Browser direct traffic goes around it. No state means unknown (null), not an observed
    zero. `desktop diagnostic-logs` samples redacted new engine events, not historical
-   or OS-wide logs. Details: [scope](diagnostic-scope.md).
+   or OS-wide logs. The normal CLI also suppresses the engine's unredacted stdout
+   and stderr; even a refused connection must not print the node or destination
+   on the terminal. Details: [scope](diagnostic-scope.md).
 5. `desktop update-check` never fetches or installs a package by default. The
    signed preview update path is currently supported only for Windows x64 MSI,
    as documented in [preview updates](preview-updates.md). Production signing

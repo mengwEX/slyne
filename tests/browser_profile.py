@@ -211,7 +211,9 @@ rules = [
                     process.kill()
                     process.wait()
             log.seek(0)
-            print(log.read())
+            transcript = log.read()
+            assert "proxy-only.test" not in transcript and "dial TCP" not in transcript, "raw engine destinations escaped"
+            assert str(workspace) not in transcript, "private config path escaped"
         cleanup.callback(stop_relay)
         wait_port(relay_port, process)
         with browser(f"http://{LOOP}:{ORIGIN_PORT}/relay.pac", ORIGIN_PORT, args.playwright_chromium) as load:
