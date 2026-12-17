@@ -16,7 +16,7 @@ Maintainer: Meng Wang <mengw.ex@gmail.com>
 Section: net
 Priority: optional
 Depends: libc6 (>= 2.35)
-Homepage: https://github.com/mengwEX/relay-rs
+Homepage: https://github.com/mengwEX/slyne
 Description: Direct-by-default proxy launcher for development tools
  Configure a separately installed Mihomo
  core and a subscription or manual node before using the loopback listener.

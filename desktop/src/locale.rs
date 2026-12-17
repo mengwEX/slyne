@@ -268,6 +268,31 @@ impl Locale {
             "No connection data from the routing backend." => "尚未获取分流引擎的连接数据。",
             "Local diagnostics" => "本地诊断",
             "Diagnostics" => "诊断",
+            "Check your trusted preview feed. Installing an update is always manual." => {
+                "检查受信任的预览版更新源。安装始终由你手动完成。"
+            }
+            "Verified staging is available only for the Windows x64 preview." => {
+                "只有 Windows x64 预览版支持验证并暂存安装包。"
+            }
+            "No trusted update feed configured. No network request was made." => {
+                "尚未配置受信任的更新源，没有发起网络请求。"
+            }
+            "This version matches the trusted feed." => "当前版本与受信任的更新源一致。",
+            "The trusted feed is older. No downgrade is offered." => {
+                "更新源版本低于已安装版本，不提供降级。"
+            }
+            "A newer version is available. Choose its installer to verify." => {
+                "有新版本。请选择对应的安装包进行验证。"
+            }
+            "Installer verified and staged. Open it yourself to install." => {
+                "安装包已验证并暂存。请自行打开安装。"
+            }
+            "Could not verify the update. Nothing was installed." => {
+                "未能验证更新，没有安装任何内容。"
+            }
+            "Feed version" => "更新源版本",
+            "Check for updates" => "检查更新",
+            "Verify installer" => "验证安装包",
             "Updates" => "更新",
             "Installed version" => "已安装版本",
             "Update checks are not available in this build." => "当前版本不支持检查更新。",

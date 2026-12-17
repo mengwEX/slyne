@@ -10,11 +10,13 @@ it must not fall back to global routing or spawn a selected application.
 `relay-rs desktop {status,start,stop,apps}` returns a single versioned JSON
 object. `select` and `import` take a JSON object on stdin, not argv.
 `--config` can point to a fixture; without it desktop uses the current user's
-settings directory (on Windows, LocalAppData/RelayRS/relay.toml).
+settings directory (on Windows, LocalAppData/RelayRSPreview/relay.toml for the Preview install, or LocalAppData/RelayRS/relay.toml for the standalone CLI).
 Selection works by full executable path. `applied_live: false` means the
 selection was saved, not applied to traffic. A subscription import does not
 start, stop, or restart networking. It stores the local subscription snapshot,
 not the source URL; updating it requires importing again.
+
+For the signed, opt-in Windows Preview update channel see [Preview updates](preview-updates.md).
 
 ## Release gate
 

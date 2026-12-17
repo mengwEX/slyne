@@ -10,8 +10,8 @@ install -m 755 "$desktop" "$root/usr/bin/relay-rs-desktop"
 install -m 644 "$assets/relay-mark.svg" "$root/usr/share/icons/hicolor/scalable/apps/io.github.mengwex.relay-rs.svg"
 cat > "$root/usr/share/applications/io.github.mengwex.relay-rs.desktop" <<ENTRY
 [Desktop Entry]
-Name=Relay RS
-Comment=Manage per-application network routing
+Name=Slyne
+Comment=Manage proxy sources, exit nodes and routing rules
 Exec=/usr/bin/relay-rs-desktop
 Icon=io.github.mengwex.relay-rs
 Terminal=false
@@ -27,7 +27,7 @@ Section: net
 Priority: optional
 Depends: libc6 (>= 2.35), libxkbcommon0, libvulkan1
 Homepage: https://github.com/mengwEX/slyne
-Description: Per-application proxy desktop and CLI
+Description: Slyne desktop and CLI for local proxy routing
  Native window and agent-friendly command line.
 CONTROL
 dpkg-deb --root-owner-group --build "$root" "$out"

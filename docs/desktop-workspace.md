@@ -1,5 +1,7 @@
 # Desktop workspace integration
 
+> Earlier implementation notes. Current navigation, implemented actions and acceptance boundaries are maintained in [desktop workflows](desktop-workflows.md).
+
 This working branch combines the native app workspace with the multiple-source CLI. It is not a release and does not replace an installed Relay instance.
 
 - Sources & nodes: import separate named local subscription files, replace a single source file, and save a node preference. Preference is not observed routing state. Multiple-source URLs and automatic refresh are not available in this branch.

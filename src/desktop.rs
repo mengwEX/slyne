@@ -16,6 +16,10 @@ const MAX_INPUT: u64 = 16 * 1024;
 pub enum Action {
     Status,
     Start,
+    /// Check explicitly configured signed preview update metadata; never install.
+    UpdateCheck,
+    /// Stage a verified installer selected by the user. Reads {"path":"..."} from stdin.
+    UpdateStage,
     Stop,
     Apps,
     /// Change app selection. Reads {"path":"...","enabled":true} from stdin.
@@ -23,10 +27,24 @@ pub enum Action {
     /// Import a subscription. Reads {"source":"..."} from stdin.
     Import,
     Sources,
-    /// Add/refresh a source. stdin: {source_id,label,source} (local file).
+    /// Add/refresh one source from a local file or HTTPS URL on stdin; never save the URL.
     SourceImport,
+    /// Refresh a previously saved source. stdin: {source_id,source:<HTTPS URL>}.
+    SourceRefresh,
     /// Choose an exit. stdin: {source_id,node_id}.
     NodeSelect,
+    /// Import an optional local provider metadata export. stdin: {source_id,metadata_file}.
+    SourceAllowance,
+    /// Inspect saved browser-only policies. Does not read active browser settings.
+    BrowserProfiles,
+    /// Create or replace one policy at its known revision. JSON on stdin.
+    BrowserProfileSave,
+    /// Remove one policy at its known revision. Does not change browser settings.
+    BrowserProfileDelete,
+    /// Explain a hypothetical one-host decision for a saved policy (not live).
+    BrowserProfileTrace,
+    Diagnostics,
+    DiagnosticLogs,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +52,12 @@ pub enum Action {
 struct Selection {
     path: String,
     enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Installer {
+    path: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -56,7 +80,12 @@ fn default_path() -> Result<PathBuf> {
     let root = if cfg!(windows) {
         env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
-            .map(|p| p.join("RelayRS"))
+            .map(|p| {
+                let bundled_preview = env::current_exe().ok()
+                    .and_then(|p| p.parent().and_then(Path::file_name).map(|name| name.to_owned()))
+                    .is_some_and(|name| name == "Relay RS Preview");
+                p.join(if bundled_preview { "RelayRSPreview" } else { "RelayRS" })
+            })
     } else if cfg!(target_os = "macos") {
         env::var_os("HOME")
             .map(PathBuf::from)
@@ -76,17 +105,20 @@ fn default_path() -> Result<PathBuf> {
 }
 
 fn read_input<T: serde::de::DeserializeOwned>() -> Result<T> {
+    read_input_limit(MAX_INPUT)
+}
+fn read_input_limit<T: serde::de::DeserializeOwned>(limit: u64) -> Result<T> {
     let mut data = Vec::new();
     std::io::stdin()
         .lock()
-        .take(MAX_INPUT + 1)
+        .take(limit + 1)
         .read_to_end(&mut data)
         .map_err(|_| anyhow::anyhow!("无法读取命令输入"))?;
-    ensure!(data.len() as u64 <= MAX_INPUT, "命令输入太长");
+    ensure!(data.len() as u64 <= limit, "命令输入太长");
     serde_json::from_slice(&data).map_err(|_| anyhow::anyhow!("命令输入不是有效的 JSON"))
 }
 
-fn read_settings(path: &Path) -> Result<toml::Table> {
+pub(crate) fn read_settings(path: &Path) -> Result<toml::Table> {
     match fs::read_to_string(path) {
         Ok(s) => s.parse().map_err(|_| anyhow::anyhow!("配置无法解析")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(toml::Table::new()),
@@ -145,6 +177,11 @@ fn status(path: &Path) -> Result<Value> {
 
 fn run(action: Action, path: &Path) -> Result<Value> {
     match action {
+        Action::UpdateCheck => crate::update::execute(path, None),
+        Action::UpdateStage => {
+            let input: Installer = read_input()?;
+            crate::update::execute(path, Some(&input.path))
+        }
         Action::Status | Action::Stop => status(path),
         Action::Start => anyhow::bail!("按应用分流后端未就绪，没有改动系统网络"),
         Action::Apps => {
@@ -176,9 +213,17 @@ fn run(action: Action, path: &Path) -> Result<Value> {
             select(path, input)?;
             Ok(json!({"schema":1,"ok":true,"applied_live":false}))
         }
+        Action::BrowserProfiles => crate::profile_ops::list(path),
+        Action::BrowserProfileSave => crate::profile_ops::save(path, read_input_limit(256 * 1024)?),
+        Action::BrowserProfileDelete => crate::profile_ops::delete(path, read_input()?),
+        Action::BrowserProfileTrace => crate::profile_ops::trace(path, read_input()?),
+        Action::SourceAllowance => crate::sources::import_allowance(path, read_input()?),
         Action::Sources => crate::sources::list(path),
         Action::SourceImport => crate::sources::import(path, read_input()?),
+        Action::SourceRefresh => crate::sources::refresh(path, read_input()?),
         Action::NodeSelect => crate::sources::select(path, read_input()?),
+        Action::Diagnostics => Ok(crate::diagnostics::sample(path, false)),
+        Action::DiagnosticLogs => Ok(crate::diagnostics::sample(path, true)),
         Action::Import => {
             let input: Subscription = read_input()?;
             import(path, &input.source)

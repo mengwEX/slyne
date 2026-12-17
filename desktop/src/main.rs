@@ -67,6 +67,7 @@ struct State {
     source_focus: Option<String>,
     source_form: bool,
     provider: ui::provider_flow::Model,
+    updater: updates_panel::Model,
     plan_details_for: Option<String>,
     source_label: rune::TextEdit,
     busy: bool,
@@ -108,6 +109,7 @@ impl Default for State {
             source_focus: None,
             source_form: false,
             provider: Default::default(),
+            updater: Default::default(),
             plan_details_for: None,
             source_label: rune::TextEdit::new(""),
             busy: false,
@@ -121,6 +123,7 @@ impl Default for State {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Job {
+    Update(updates_panel::Op),
     Browser(ui::browser_rules::Op),
     Remote(ui::provider_flow::Operation),
     Refresh,
@@ -433,7 +436,12 @@ impl State {
             let primary = cli.call(call);
             let status = if matches!(
                 job,
-                Job::Refresh | Job::Quit | Job::Sources | Job::SelectNode | Job::Browser(_)
+                Job::Refresh
+                    | Job::Quit
+                    | Job::Sources
+                    | Job::SelectNode
+                    | Job::Browser(_)
+                    | Job::Update(_)
             ) {
                 None
             } else {
@@ -466,6 +474,9 @@ impl State {
             .ok()
             .is_some_and(|r| ui::provider_flow::confirmed(&self.provider, r));
         self.message = match (&outcome.primary, job) {
+            (_, Job::Update(op)) => self
+                .updater
+                .finish(op, outcome.primary.as_ref().map_err(|e| *e)),
             (_, Job::Remote(op)) => {
                 ui::provider_flow::result(self, op, outcome.primary.as_ref().map_err(|e| *e))
             }

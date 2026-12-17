@@ -9,7 +9,7 @@ cargo build --release --locked --manifest-path desktop/Cargo.toml
 [Native user journeys and repeatable checks](../docs/desktop-workflows.md)
 
 The overview separates routing status, saved selection, and connection settings.
-Settings shows Connection, Updates, and Diagnostics without adding unrelated actions to the overview.
+Settings contains local diagnostics and explicitly requested signed update verification. Manage subscriptions under Proxy sources, and select exits in Nodes.
 
 The installer puts `relay-rs-desktop` beside its matching `relay-rs` command-line companion.
 The desktop never launches the applications it lists or changes their environment.
@@ -33,6 +33,7 @@ arguments, and the GUI does not display the companion's untrusted diagnostics. T
   connections, observed direct/proxy routes, uploaded/downloaded bytes, rates, and typed samples
   for **this listener only**. It does not report activity for applications or connections that
   bypass it. Logs are short samples while the view is open, not a full persistent history.
+- **Updates:** the Windows x64 preview checks an explicitly trusted feed, validates its signed manifest and can verify/stage a matching local MSI. The app never executes an installer. On unsupported systems it reports that limitation after checking. See [desktop candidate and packaging](../docs/desktop-candidate.md).
 - **Refresh:** updates the application inventory and current routing status. There is no background
   polling while the window is hidden. Linux tray display requires a desktop with StatusNotifierItem support.
 

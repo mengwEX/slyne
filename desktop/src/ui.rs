@@ -84,7 +84,7 @@ fn line(t: Tone) -> El {
 fn dot(t: Color) -> El {
     el().size(7., 7.).radius(3.5).fill(t)
 }
-fn button(
+pub(super) fn button(
     key: &str,
     label: &str,
     icon: Option<Icon>,

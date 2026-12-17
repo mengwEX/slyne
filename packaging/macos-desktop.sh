@@ -17,7 +17,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>io.github.mengwex.relay-rs.desktop</string>
 <key>CFBundleExecutable</key><string>relay-rs-desktop</string>
 <key>CFBundleIconFile</key><string>Relay.icns</string>
-<key>CFBundleName</key><string>Relay RS</string>
+<key>CFBundleName</key><string>Slyne</string>
+<key>CFBundleDisplayName</key><string>Slyne</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>

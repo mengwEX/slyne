@@ -1,7 +1,7 @@
 name: Source identity and node routing
 on:
   push:
-    branches: ['work/relay-multi-source', 'work/relay-workspace-shell']
+    branches: ['work/relay-multi-source']
   workflow_dispatch:
 permissions:
   contents: read

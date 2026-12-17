@@ -1,5 +1,12 @@
 name: CI and installers
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    # The desktop candidate work ref is staging only. A later authorized release
+    # ref runs the dedicated Desktop installers matrix, not a second CLI package.
+    branches-ignore: ['work/slyne-desktop-integrations', 'release/slyne-desktop-candidate']
+    tags: ['**']
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

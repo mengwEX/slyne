@@ -491,7 +491,7 @@ pub fn view(s: &State, t: Tone) -> El {
     let mut out = col().key("browser-policy-workspace").w_full().gap(11.);
     if b.profiles.is_none() {
         return out
-            .child(copy(t, "Browser profiles", H2, t.ink))
+            .child(copy(t, "Browser profiles", H2, t.ink).key("browser-waiting-title"))
             .child(
                 copy(
                     t,
@@ -499,7 +499,8 @@ pub fn view(s: &State, t: Tone) -> El {
                     BODY,
                     t.muted,
                 )
-                .wrap(),
+                .wrap()
+                .key("browser-waiting-scope"),
             )
             .child(button(
                 "browser-reload",
@@ -515,6 +516,7 @@ pub fn view(s: &State, t: Tone) -> El {
     let pending = b.pending();
     let saved = b.rev.is_some();
     let mut bar = row()
+        .key("browser-profile-header")
         .w_full()
         .gap(6.)
         .center_y()
@@ -559,11 +561,13 @@ pub fn view(s: &State, t: Tone) -> El {
             SMALL,
             t.muted,
         )
-        .wrap(),
+        .wrap()
+        .key("browser-limited-scope"),
     );
     if b.tools && saved {
         out = out.child(
             row()
+                .key("browser-profile-actions")
                 .w_full()
                 .gap(8.)
                 .child(button(
@@ -619,7 +623,11 @@ pub fn view(s: &State, t: Tone) -> El {
         }
         out = out.child(menu);
     }
-    let mut info = row().w_full().gap(8.).center_y();
+    let mut info = row()
+        .key("browser-profile-info")
+        .w_full()
+        .gap(8.)
+        .center_y();
     if saved {
         info = info.child(txt(b.draft_id.text.clone(), H2, t.ink).grow(1.).min_w(0.));
     } else {
@@ -653,12 +661,14 @@ pub fn view(s: &State, t: Tone) -> El {
                 SMALL,
                 t.muted,
             )
-            .wrap(),
+            .wrap()
+            .key("browser-invalid-id"),
         );
     }
     if b.changed_elsewhere || pending {
         out = out.child(
             row()
+                .key("browser-draft-status")
                 .w_full()
                 .center_y()
                 .gap(6.)
@@ -697,8 +707,9 @@ pub fn view(s: &State, t: Tone) -> El {
                 )),
         );
     }
-    out = out.child(line(t)).child(
+    out = out.child(line(t).key("browser-rule-top-line")).child(
         row()
+            .key("browser-rule-header")
             .w_full()
             .gap(8.)
             .center_y()
@@ -734,7 +745,7 @@ pub fn view(s: &State, t: Tone) -> El {
         let key = format!("browser-rule-{i}");
         out = out.child(
             row()
-                .key(format!("row-{key}"))
+                .key(format!("browser-row-{}-{}", r.kind, r.domain))
                 .w_full()
                 .gap(6.)
                 .center_y()
@@ -779,6 +790,7 @@ pub fn view(s: &State, t: Tone) -> El {
     if b.rows.len() > LIMIT {
         out = out.child(
             row()
+                .key("browser-page-controls")
                 .gap(6.)
                 .child(button(
                     "browser-prev",
@@ -808,6 +820,7 @@ pub fn view(s: &State, t: Tone) -> El {
     out = out
         .child(
             row()
+                .key("browser-default-route")
                 .w_full()
                 .min_h(32.)
                 .gap(8.)
@@ -815,10 +828,11 @@ pub fn view(s: &State, t: Tone) -> El {
                 .child(copy(t, "All other domains", BODY, t.muted).grow(1.))
                 .child(copy(t, "Direct", BODY, t.muted)),
         )
-        .child(line(t));
+        .child(line(t).key("browser-trace-divider"));
     if saved {
         out = out.child(
             row()
+                .key("browser-trace-controls")
                 .w_full()
                 .gap(8.)
                 .center_y()
@@ -876,6 +890,7 @@ pub fn view(s: &State, t: Tone) -> El {
         if b.remove_confirm {
             out = out.child(
                 row()
+                    .key("browser-removal-dialog")
                     .w_full()
                     .gap(8.)
                     .child(copy(t, "Remove this saved profile?", EMPH, t.ink).grow(1.))
