@@ -36,6 +36,9 @@ impl Default for Store {
 }
 #[derive(Serialize, Deserialize)]
 struct Source {
+    // Private per-source mutation sequence. Old snapshots deserialize as generation zero.
+    #[serde(default)]
+    generation: u64,
     label: String,
     nodes: Vec<Node>,
     #[serde(default)]
@@ -328,17 +331,10 @@ pub fn refresh(profile: &Path, input: Refresh) -> Result<Value> {
     sync_https(profile, item, &client, true)
 }
 
-fn source_stamp(source: Option<&Source>) -> Result<Option<[u8; 32]>> {
-    source
-        .map(|s| {
-            let stored =
-                serde_json::to_vec(s).map_err(|_| anyhow::anyhow!("invalid_source_store"))?;
-            Ok(digest::digest(&digest::SHA256, &stored)
-                .as_ref()
-                .try_into()
-                .expect("SHA256 length"))
-        })
-        .transpose()
+fn next_generation(current: u64) -> Result<u64> {
+    current
+        .checked_add(1)
+        .ok_or_else(|| anyhow::anyhow!("source_generation_exhausted"))
 }
 /// Only an explicit URL supplied to this request is fetched; credentials/URL are
 /// never copied into the source store, diagnostic output, or log.
@@ -383,7 +379,7 @@ fn sync_https(
             .label
             .clone();
     }
-    let expected = source_stamp(previous)?;
+    let expected = previous.map(|s| s.generation);
     drop(state);
     let response = config::fetch_provider(client, &input.source)?;
     let (entries, skipped) = parse_adapter(&response.bytes)?;
@@ -404,7 +400,7 @@ fn commit_snapshot(
     input: Import,
     entries: Entries,
     skipped: usize,
-    remote: Option<(Option<[u8; 32]>, crate::allowance::Report)>,
+    remote: Option<(Option<u64>, crate::allowance::Report)>,
 ) -> Result<Value> {
     let label = input.label.trim();
     let _lock = lock_settings(profile)?;
@@ -412,7 +408,7 @@ fn commit_snapshot(
     let former = store.sources.get(&input.source_id);
     if let Some((expected, _)) = &remote {
         ensure!(
-            source_stamp(former)? == *expected,
+            former.map(|s| s.generation) == *expected,
             "source_changed_during_refresh"
         );
     }
@@ -420,6 +416,7 @@ fn commit_snapshot(
         former.is_some() || store.sources.len() < 32,
         "too_many_sources"
     );
+    let generation = next_generation(former.map_or(0, |s| s.generation))?;
     let mut nodes = Vec::new();
     for (fingerprint, label, config) in entries {
         let id = match former
@@ -453,6 +450,7 @@ fn commit_snapshot(
     store.sources.insert(
         input.source_id,
         Source {
+            generation,
             label: label.into(),
             nodes,
             allowance,
@@ -502,6 +500,7 @@ pub fn import_allowance(profile: &Path, input: AllowanceInput) -> Result<Value> 
         .sources
         .get_mut(&input.source_id)
         .ok_or_else(|| anyhow::anyhow!("source_not_found"))?;
+    source.generation = next_generation(source.generation)?;
     source.allowance = Some(report);
     save(profile, &store)?;
     Ok(inventory(&store))

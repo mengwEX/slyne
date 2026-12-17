@@ -278,15 +278,15 @@ fn slow_refresh_cannot_overwrite_a_newer_edit_and_does_not_hold_the_writer_lock(
     let input = req("dev", p.url());
     let pending = thread::spawn(move || import_https(&path, input, &client));
     seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    let mut newer = req("dev", local.to_str().unwrap().into());
-    newer.label = "Edited locally".into();
-    import(&cfg, newer).unwrap();
+    // Newer local refresh returns to the exact same content in the same second:
+    // hashing stored bytes or timestamp alone would miss this intervening write.
+    import(&cfg, req("dev", local.to_str().unwrap().into())).unwrap();
     resume_tx.send(()).unwrap();
     assert_eq!(
         pending.join().unwrap().unwrap_err().to_string(),
         "source_changed_during_refresh"
     );
     let list = list(&cfg).unwrap();
-    assert_eq!(by(&list, "dev")["label"], "Edited locally");
+    assert_eq!(by(&list, "dev")["label"], "dev");
     assert_eq!(by(&list, "dev")["allowance"]["state"], "unknown");
 }
