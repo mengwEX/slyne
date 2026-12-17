@@ -444,7 +444,7 @@ fn applications(s: &State, t: Tone, compact: bool) -> El {
         .center_y()
         .child(word("APPLICATION", META, t.muted).grow(1.))
         .child(word("PROCESS", META, t.muted).w(90.))
-        .child(word("INCLUDE", META, t.muted).w(46.));
+        .child(word("SELECTED", META, t.muted).w(54.));
     col()
         .key("apps")
         .w_full()
@@ -495,7 +495,7 @@ fn app_row(s: &State, t: Tone, a: &Application) -> El {
         )
         .child(word(subtitle, META, t.muted).w(90.))
         .child(
-            row().w(46.).center().child(
+            row().w(54.).center().child(
                 row()
                     .size(18., 18.)
                     .center()

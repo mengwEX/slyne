@@ -42,6 +42,7 @@ struct State {
     status: Option<Reply>,
     busy: bool,
     pending_quit: bool,
+    render_fixture: bool,
     can_quit: bool,
     message: &'static str,
 }
@@ -61,6 +62,7 @@ impl Default for State {
             status: None,
             busy: false,
             pending_quit: false,
+            render_fixture: false,
             can_quit: false,
             message: "",
         }
@@ -84,7 +86,7 @@ struct Completion {
 
 impl State {
     fn ready(&self) -> bool {
-        !self.busy && self.cli.is_some()
+        !self.busy && (self.cli.is_some() || self.render_fixture)
     }
 
     fn refresh(&mut self) {
@@ -387,6 +389,7 @@ fn main() {
 }
 
 fn preview_fixture(s: &mut State, mode: &str, running: bool, subscription: bool) {
+    s.render_fixture = true;
     s.status = Some(Reply {
         ok: true,
         running,
