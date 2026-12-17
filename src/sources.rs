@@ -463,6 +463,42 @@ fn commit_snapshot(
     Ok(result)
 }
 
+/// Freeze the currently imported candidates with private, unambiguous engine aliases.
+pub(crate) fn live_snapshot(profile: &Path) -> Result<(Vec<serde_yaml_ng::Value>, usize, crate::live_nodes::Roster)> {
+    use crate::live_nodes::{Key, MAX_NODES, Member, Roster};
+    let store = read(profile)?.ok_or_else(|| anyhow::anyhow!("live_nodes_require_imported_sources"))?;
+    let pick = store.selection.as_ref().ok_or_else(|| anyhow::anyhow!("no_source_node_selected"))?;
+    ensure!(same_selection(&store).is_some(), "selected_source_node_missing");
+    ensure!(store.sources.values().map(|s| s.nodes.len()).sum::<usize>() <= MAX_NODES,
+        "too_many_nodes_for_live_switch");
+
+    let mut nodes = Vec::new();
+    let mut roster = Roster::new();
+    let mut selected = 0;
+    for (source_id, source) in &store.sources {
+        for node in &source.nodes {
+            let member = Member {
+                key: Key { source_id: source_id.clone(), node_id: node.id.clone() },
+                fingerprint: node.fingerprint.clone(),
+            };
+            let initial = source_id == &pick.source_id && node.id == pick.node_id;
+            let name = roster.add(member, initial)?;
+            let mut config = node.config.clone();
+            config["name"] = name.into();
+            nodes.push(config);
+            if initial { selected = nodes.len(); }
+        }
+    }
+    ensure!(selected != 0, "selected_source_node_missing");
+    Ok((nodes, selected, roster))
+}
+
+pub(crate) fn member_is_current(profile: &Path, member: &crate::live_nodes::Member) -> Result<bool> {
+    Ok(read(profile)?.is_some_and(|s| s.sources.get(&member.key.source_id)
+        .is_some_and(|source| source.nodes.iter().any(|n| n.id == member.key.node_id
+            && n.fingerprint == member.fingerprint))))
+}
+
 /// A configured multi-source store is authoritative. Never silently return to ordinal/legacy routing.
 pub fn effective_node(profile: &Path) -> Result<Option<serde_yaml_ng::Value>> {
     let Some(store) = read(profile)? else {

@@ -12,6 +12,8 @@ The native window keeps source maintenance separate from choosing an exit. A sav
 
 The standard decorated 1024×680 window follows system light/dark appearance and the first supported system language (English or Simplified Chinese, not a forced mapping for Traditional Chinese). Keyboard focus and text labels accompany navigation icons. Compact widths use an icon rail with help text. Source and node names are data, never translated. `Slyne` is the display name; this commit does **not** rename the companion binaries, profile storage, MSI upgrade identity, desktop file ID or release channel. The Linux desktop package homepage uses the renamed private repository. No installer or signed release is produced here.
 
+The existing desktop selector still saves the preference. The opt-in [CLI live-switch workflow](live-node-selection.md) separately verifies and switches a running Relay-owned selector without restarting existing TCP connections.
+
 ## Repeat the native checks
 
 Build the desktop with the Rune `preview` feature; the flag enables event replay, not synthetic data in the following checks. Build a compatible real CLI with multi-source, allowance and diagnostics support. Each test creates its own disposable profile. Optional PNG output is evidence from the renderer, not an installer or a user-machine test.

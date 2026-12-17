@@ -33,6 +33,10 @@ pub enum Action {
     SourceRefresh,
     /// Choose an exit. stdin: {source_id,node_id}.
     NodeSelect,
+    /// Inspect a Relay-owned live selector. Does not save or apply a node.
+    NodeStatus,
+    /// Switch only the opted-in running session. JSON body: if_session, if_current, target.
+    NodeApply,
     /// Import an optional local provider metadata export. stdin: {source_id,metadata_file}.
     SourceAllowance,
     /// Inspect saved browser-only policies. Does not read active browser settings.
@@ -222,6 +226,8 @@ fn run(action: Action, path: &Path) -> Result<Value> {
         Action::SourceImport => crate::sources::import(path, read_input()?),
         Action::SourceRefresh => crate::sources::refresh(path, read_input()?),
         Action::NodeSelect => crate::sources::select(path, read_input()?),
+        Action::NodeStatus => Ok(crate::diagnostics::node_status(path)),
+        Action::NodeApply => crate::diagnostics::apply_node(path, read_input()?),
         Action::Diagnostics => Ok(crate::diagnostics::sample(path, false)),
         Action::DiagnosticLogs => Ok(crate::diagnostics::sample(path, true)),
         Action::Import => {

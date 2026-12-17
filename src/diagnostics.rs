@@ -1,4 +1,5 @@
 //! Opt-in, pinned loopback observations from a Relay-owned Mihomo session.
+use crate::live_nodes::{self, Apply, Group, Roster};
 use anyhow::{Context, Result, ensure};
 use reqwest::blocking::{Client, Response};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -12,7 +13,8 @@ use std::{
     time::Duration,
 };
 
-const MAX_STATE: u64 = 16_384;
+const MAX_STATE: u64 = 65_536;
+const MAX_GROUP: u64 = 65_536;
 const MAX_SNAPSHOT: u64 = 1_048_576;
 
 #[derive(Serialize, Deserialize)]
@@ -27,10 +29,16 @@ struct Endpoint {
 struct State {
     schema: u32,
     endpoint: Option<Endpoint>,
+    #[serde(default)]
+    live: Option<Roster>,
+    #[serde(default)]
+    observe: Option<bool>,
 }
 pub struct Session {
     state_path: PathBuf,
     endpoint: Endpoint,
+    live: Option<Roster>,
+    observe: bool,
     _lock: File,
 }
 fn derived(profile: &Path, suffix: &str) -> Result<PathBuf> {
@@ -41,11 +49,15 @@ fn derived(profile: &Path, suffix: &str) -> Result<PathBuf> {
     file.push(suffix);
     Ok(profile.with_file_name(file))
 }
-fn save(path: &Path, endpoint: Option<&Endpoint>) -> Result<()> {
-    crate::desktop::write_private(
-        path,
-        &serde_json::to_vec(&json!({"schema":1,"endpoint":endpoint}))?,
-    )
+fn save(path: &Path, endpoint: Option<&Endpoint>, live: Option<&Roster>, observe: bool) -> Result<()> {
+    let mut state = json!({"schema":1,"endpoint":endpoint});
+    if let Some(roster) = live {
+        state["live"] = serde_json::to_value(roster)?;
+        state["observe"] = json!(observe);
+    }
+    let bytes = serde_json::to_vec(&state)?;
+    ensure!(bytes.len() as u64 <= MAX_STATE, "diagnostics_state_too_large");
+    crate::desktop::write_private(path, &bytes)
     .map_err(|_| anyhow::anyhow!("diagnostics_state_write_failed"))
 }
 fn client(ep: &Endpoint, timeout: Duration) -> Result<Client> {
@@ -89,7 +101,7 @@ fn read_state(profile: &Path) -> Result<Option<State>> {
     Ok(Some(out))
 }
 impl Session {
-    pub fn prepare(profile: &Path, yaml: &mut String) -> Result<Self> {
+    pub fn prepare(profile: &Path, yaml: &mut String, observe: bool, live: Option<Roster>) -> Result<Self> {
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -118,7 +130,9 @@ impl Session {
         let mut cfg: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
         cfg["external-controller-tls"] = format!("127.0.0.1:{port}").into();
         cfg["secret"] = bearer.clone().into();
-        cfg["log-level"] = "info".into();
+        if observe {
+            cfg["log-level"] = "info".into();
+        }
         cfg["tls"] = serde_yaml_ng::to_value(
             json!({"certificate":certificate,"private-key":key_pair.serialize_pem()}),
         )?;
@@ -130,14 +144,24 @@ impl Session {
                 certificate,
                 bearer,
             },
+            observe,
+            live,
             _lock: lock,
         })
     }
     pub fn publish_when_ready(&self) -> Result<()> {
         let c = client(&self.endpoint, Duration::from_millis(300))?;
         for _ in 0..10 {
-            if get(&c, &self.endpoint, "/connections").is_ok() {
-                return save(&self.state_path, Some(&self.endpoint));
+            let ready = match &self.live {
+                Some(roster) => read_group(&c, &self.endpoint).is_ok_and(|g| {
+                    roster.verify(&g).is_ok_and(|now| {
+                        roster.aliases.get(&roster.initial).is_some_and(|initial| initial.key == now.key)
+                    })
+                }),
+                None => get(&c, &self.endpoint, "/connections").is_ok(),
+            };
+            if ready {
+                return save(&self.state_path, Some(&self.endpoint), self.live.as_ref(), self.observe);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -146,7 +170,7 @@ impl Session {
 }
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = save(&self.state_path, None);
+        let _ = save(&self.state_path, None, None, false);
     }
 }
 
@@ -292,6 +316,80 @@ fn actual_logs(c: &Client, ep: &Endpoint) -> Result<Value> {
     Ok(value)
 }
 
+fn session_id(ep: &Endpoint) -> String {
+    use ring::digest;
+    digest::digest(&digest::SHA256, ep.certificate.as_bytes()).as_ref()
+        .iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn read_group(c: &Client, ep: &Endpoint) -> Result<Group> {
+    let mut bytes = Vec::new();
+    get(c, ep, "/proxies/DEV")
+        .map_err(|_| anyhow::anyhow!("live_node_controller_unavailable"))?
+        .take(MAX_GROUP + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("live_node_controller_unavailable"))?;
+    ensure!(bytes.len() as u64 <= MAX_GROUP, "invalid_live_node_group");
+    serde_json::from_slice(&bytes).context("invalid_live_node_group")
+}
+
+pub fn node_status(profile: &Path) -> Value {
+    let reply = (|| -> Result<Value> {
+        let Some(state) = read_state(profile)? else {
+            return Ok(live_nodes::view("not_enabled", None, None, false, false));
+        };
+        let Some(ep) = state.endpoint else {
+            return Ok(live_nodes::view("stopped", None, None, false, false));
+        };
+        let Some(roster) = state.live else {
+            return Ok(live_nodes::view("not_enabled", None, None, false, false));
+        };
+        let c = client(&ep, Duration::from_millis(950))?;
+        let group = read_group(&c, &ep)?;
+        let current = roster.verify(&group)?;
+        let mut out = live_nodes::view("active", Some(&session_id(&ep)), Some(current), false, false);
+        out["loaded"] = json!(roster.aliases.values().map(|m| &m.key).collect::<Vec<_>>());
+        out["current_still_configured"] = json!(crate::sources::member_is_current(profile, current).ok());
+        Ok(out)
+    })();
+    reply.unwrap_or_else(|_| live_nodes::view("unverified", None, None, false, false))
+}
+
+pub fn apply_node(profile: &Path, input: Apply) -> Result<Value> {
+    // Serialize explicit applies with other applies, source edits and saved preferences.
+    // A failed call never writes routing or preference settings as a fallback.
+    let _lock = crate::desktop::lock_settings(profile)?;
+    let state = read_state(profile)?.context("live_node_switch_not_enabled")?;
+    let ep = state.endpoint.context("live_node_session_stopped")?;
+    let roster = state.live.context("live_node_switch_not_enabled")?;
+    let epoch = session_id(&ep);
+    ensure!(epoch == input.if_session, "live_node_session_changed");
+    let (alias, chosen) = roster.find(&input.target)?;
+    ensure!(crate::sources::member_is_current(profile, chosen)?, "live_node_target_no_longer_configured");
+    let c = client(&ep, Duration::from_millis(950))?;
+    let group = read_group(&c, &ep)?;
+    let previous = roster.verify(&group)?;
+    ensure!(previous.key == input.if_current, "live_node_selection_changed");
+    if previous.key == chosen.key {
+        return Ok(live_nodes::view("active", Some(&epoch), Some(chosen), false, true));
+    }
+
+    // The known group only; never accept arbitrary controller paths or aliases from the caller.
+    let status = c
+        .put(format!("https://127.0.0.1:{}/proxies/DEV", ep.port))
+        .bearer_auth(&ep.bearer)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(serde_json::to_vec(&json!({"name":alias}))?)
+        .send()
+        .map_err(|_| anyhow::anyhow!("live_node_switch_unconfirmed"))?
+        .status();
+    ensure!(status == reqwest::StatusCode::NO_CONTENT, "live_node_switch_unconfirmed");
+    let group = read_group(&c, &ep).map_err(|_| anyhow::anyhow!("live_node_switch_unconfirmed"))?;
+    let now = roster.verify(&group).map_err(|_| anyhow::anyhow!("live_node_switch_unconfirmed"))?;
+    ensure!(now.key == chosen.key, "live_node_switch_unconfirmed");
+    Ok(live_nodes::view("active", Some(&epoch), Some(now), true, true))
+}
+
 pub fn sample(profile: &Path, logs: bool) -> Value {
     let result = (|| -> Result<Value> {
         let Some(state) = read_state(profile)? else {
@@ -300,6 +398,9 @@ pub fn sample(profile: &Path, logs: bool) -> Value {
         let Some(ep) = state.endpoint else {
             return Ok(base("stopped"));
         };
+        if state.observe == Some(false) {
+            return Ok(base("not_enabled"));
+        }
         let c = client(&ep, Duration::from_millis(1700))?;
         if logs {
             actual_logs(&c, &ep)

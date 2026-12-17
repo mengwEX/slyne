@@ -28,6 +28,8 @@
 - `relay-rs status --json`：快速读取本地端口是否可连接，不下载订阅。端口可连接不代表确认了监听进程的身份。
 - `relay-rs run`：在前台启动。需要代理的命令使用 `relay-rs exec -- <程序> [参数]`，环境只传给该程序和子进程。
 
+在支持该功能的开发版本中，可用 `run --live-nodes` 显式启用本地监听器的实时节点选择，配合 `desktop node-status` 和 `desktop node-apply`。`desktop node-select` 仍只保存下次启动使用的节点。[实时切换与验收边界](docs/live-node-selection.md)
+
 JSON 输出带 `schema` 和 `ok`；操作失败退出码非零。无需点界面、无需 MCP 服务。Agent 不应把订阅凭据放进工具结果或会话。
 
 ## 可选：按 Windows 应用自动选路

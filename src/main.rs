@@ -3,6 +3,7 @@ mod browser;
 mod config;
 mod desktop;
 mod diagnostics;
+mod live_nodes;
 mod profile_ops;
 mod sources;
 mod update;
@@ -68,6 +69,9 @@ enum Cmd {
         /// Enable authenticated diagnostics on this Relay-owned loopback instance.
         #[arg(long, conflicts_with = "tun")]
         diagnostics: bool,
+        /// Opt in to in-place switching among currently imported nodes (local proxy only).
+        #[arg(long, conflicts_with = "tun")]
+        live_nodes: bool,
     },
     /// Run a child process with proxy environment variables; leave the rest of the computer alone.
     Exec {
@@ -178,21 +182,30 @@ fn execute(args: Args) -> Result<()> {
                 .unwrap_or(1),
         );
     }
-    let (tun, check, json, profile, observe) = match args.cmd {
-        Cmd::Check { tun, json } => (tun, true, json, None, false),
-        Cmd::Run { tun, browser_profile, diagnostics } => (tun, false, false, browser_profile, diagnostics),
+    let (tun, check, json, profile, observe, live_switch) = match args.cmd {
+        Cmd::Check { tun, json } => (tun, true, json, None, false, false),
+        Cmd::Run { tun, browser_profile, diagnostics, live_nodes } => (tun, false, false, browser_profile, diagnostics, live_nodes),
         _ => unreachable!(),
     };
     ensure!(!tun || check || cfg!(windows), "TUN 运行只在 Windows 开放");
     if !check {
         drop(TcpListener::bind(socket).context("监听端口已占用，请更换 relay.toml 的 port")?);
     }
-    let (nodes, skipped) = match sources::effective_node(&config_path)? {
-        Some(node) => {
-            settings.select_node = 1;
-            (vec![node], 0)
+    let (nodes, skipped, roster) = if live_switch {
+        let (nodes, picked, roster) = sources::live_snapshot(&config_path)?;
+        settings.select_node = picked;
+        (nodes, 0, Some(roster))
+    } else {
+        match sources::effective_node(&config_path)? {
+            Some(node) => {
+                settings.select_node = 1;
+                (vec![node], 0, None)
+            }
+            None => {
+                let (nodes, skipped) = config::load_nodes(&settings)?;
+                (nodes, skipped, None)
+            }
         }
-        None => config::load_nodes(&settings)?,
     };
     let len = nodes.len();
     let profile = profile.as_deref().map(|name| settings.browser_profiles.get(name)
@@ -201,7 +214,11 @@ fn execute(args: Args) -> Result<()> {
         Some(profile) => config::generate_for_browser(&settings, nodes, tun, Some(profile))?,
         None => config::generate(&settings, nodes, tun)?,
     };
-    let diagnostics = observe.then(|| diagnostics::Session::prepare(&config_path, &mut yaml)).transpose()?;
+    if roster.is_some() {
+        yaml = live_nodes::config(yaml)?;
+    }
+    let diagnostics = (observe || roster.is_some())
+        .then(|| diagnostics::Session::prepare(&config_path, &mut yaml, observe, roster)).transpose()?;
     let dir = tempfile::Builder::new().prefix("relay-rs-").tempdir()?;
     let cfg = dir.path().join("relay-generated.yaml");
     std::fs::write(&cfg, yaml)?;
