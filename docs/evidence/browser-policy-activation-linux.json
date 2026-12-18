@@ -1,0 +1,49 @@
+{
+  "date_utc": "2026-12-18",
+  "base": "751d1fd1a1f8c995e76f29896f152897f053ef39",
+  "scope": "source-only Linux x86_64 branch validation, isolated loopback and private authenticated Xvfb",
+  "entry_point": "tests/desktop_managed_listener.py",
+  "real_engine": "Mihomo 1.19.35",
+  "gui_build_features": [
+    "preview"
+  ],
+  "binary_sha256": {
+    "relay-rs": "2906a5d15879b6edb47b4c7b238bb0fcf297a1d7dd71313c4455139592c3757c",
+    "relay-rs-desktop": "365f0050e95e9fc213d03f2c27bf8e024527e186ff70dfc10cc5a6d352224881"
+  },
+  "gui_unit_tests_passed": 21,
+  "fresh_source_guard": "rules without a proxy source lead to the real source screen and do not start",
+  "runtime_paths": {
+    "different_loaded_revisions": true,
+    "session_changed_only_on_explicit_restart": true,
+    "draft_unapplied": true,
+    "another_policy_cannot_stop": true,
+    "external_save_readback": true,
+    "external_stop_readback": true,
+    "before": [
+      "UPSTREAM",
+      "DIRECT"
+    ],
+    "after": [
+      "DIRECT",
+      "UPSTREAM"
+    ]
+  },
+  "native_window": {
+    "visible_native_window": true,
+    "width": 1024,
+    "height": 680,
+    "input": "XTEST mouse in dedicated authenticated Xvfb",
+    "real_data_then_stopped": true,
+    "machine_wide_capture": false
+  },
+  "control_replay": "Rune accessibility replay drove the adjacent compiled CLI and actual loopback engine; shown OS mouse check is separate",
+  "domain_probe": "Two synthetic hostnames resolving to loopback reached distinct direct and upstream fixtures according to the loaded rule revision.",
+  "not_verified": [
+    "Windows or macOS window or packages",
+    "an external subscription",
+    "a browser installed or configured to use a PAC",
+    "transparent application interception",
+    "game latency"
+  ]
+}

@@ -193,18 +193,19 @@ impl Model {
                 self.profiles = Some(list.clone());
                 let reload = self.explicit_reload.take();
                 let preferred = reload.as_deref().unwrap_or(&self.draft_id.text);
-                let next = list
-                    .iter()
-                    .find(|p| p.id == preferred)
-                    .or_else(|| list.first())
-                    .cloned();
-                if reload.is_some() || !self.pending() {
-                    self.select(next.as_ref());
-                } else if let Some(p) = next
-                    && p.id == self.draft_id.text
-                    && Some(&p.revision) != self.rev.as_ref()
+                let exact = list.iter().find(|p| p.id == preferred);
+                let next = exact.or_else(|| list.first());
+                if reload.is_none() && self.pending() {
+                    // Compare with the loaded draft's base, not a fallback
+                    // profile. A concurrent deletion must not discard a draft.
+                    self.changed_elsewhere = exact.map(|p| p.revision.as_str()) != self.rev.as_deref();
+                } else if reload.is_some()
+                    || next.map(|p| (p.id.as_str(), p.revision.as_str()))
+                        != self.rev.as_deref().map(|r| (self.draft_id.text.as_str(), r))
                 {
-                    self.changed_elsewhere = true;
+                    self.select(next);
+                } else {
+                    self.changed_elsewhere = false;
                 }
                 ""
             }
@@ -321,7 +322,7 @@ fn run(s: &mut State, op: Op) {
 }
 pub fn open(s: &mut State) {
     s.domain_tab = true;
-    if s.browser.profiles.is_none() && s.ready() {
+    if s.ready() && !s.render_fixture {
         run(s, Op::List);
     }
 }
@@ -485,6 +486,205 @@ fn editor(s: &State, t: Tone) -> El {
             )),
     )
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Runtime<'a> {
+    Unverified,
+    Idle,
+    Failed,
+    Changing,
+    OtherProfile(&'a str),
+    NoBrowserProfile,
+    Current { session: &'a str },
+    Older { session: &'a str },
+}
+
+fn runtime<'a>(
+    listener: Option<&'a crate::cli::LocalListener>,
+    profile: &str,
+    saved_revision: &str,
+) -> Runtime<'a> {
+    let Some(l) = listener.filter(|l| l.known()) else {
+        return Runtime::Unverified;
+    };
+    if l.on() {
+        let Some(loaded_profile) = l.browser_profile.as_deref() else {
+            return Runtime::NoBrowserProfile;
+        };
+        if loaded_profile != profile {
+            return Runtime::OtherProfile(loaded_profile);
+        }
+        let Some(revision) = l.browser_revision.as_deref().filter(|v| {
+            v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit())
+        }) else {
+            return Runtime::Unverified;
+        };
+        let session = l.session.as_deref().expect("on requires a verified session");
+        return if revision == saved_revision {
+            Runtime::Current { session }
+        } else {
+            Runtime::Older { session }
+        };
+    }
+    match (l.state.as_str(), l.running) {
+        ("stopped" | "owner_lost", false) => Runtime::Idle,
+        ("failed", false) => Runtime::Failed,
+        ("starting" | "stopping", false) => Runtime::Changing,
+        _ => Runtime::Unverified,
+    }
+}
+
+fn local_runtime<'a>(s: &'a State, profile: &str, revision: &str) -> Runtime<'a> {
+    runtime(
+        s.status
+            .as_ref()
+            .filter(|r| r.ok)
+            .and_then(|r| r.local_listener.as_ref()),
+        profile,
+        revision,
+    )
+}
+
+fn current_policy(s: &State, profile: &str, revision: &str) -> bool {
+    s.screen == super::Screen::Rules
+        && s.domain_tab
+        && s.browser.draft_id.text == profile
+        && s.browser.rev.as_deref() == Some(revision)
+}
+
+fn runtime_bar(s: &State, t: Tone, revision: &str) -> El {
+    let b = &s.browser;
+    let id = b.draft_id.text.as_str();
+    let state = local_runtime(s, id, revision);
+    let startable = matches!(state, Runtime::Idle | Runtime::Failed);
+    let ready = s.ready();
+    let detail = match state {
+        Runtime::Current { .. } if b.changed_elsewhere => "An older version is still running",
+        Runtime::Current { .. } if b.pending() => "Saved version loaded; draft not applied",
+        Runtime::Current { .. } => "This version is loaded locally",
+        Runtime::Unverified => "Local rule version is unverified",
+        Runtime::Older { .. } => "An older version is still running",
+        Runtime::Idle => "Saved rules are not running",
+        Runtime::Failed => "Local proxy did not start",
+        Runtime::Changing => "Local proxy is changing state…",
+        Runtime::OtherProfile(_) => "Another browser profile is loaded",
+        Runtime::NoBrowserProfile => "Proxy running without a browser profile",
+    };
+    let mut status = col()
+        .key("browser-local-summary")
+        .grow(1.)
+        .min_w(0.)
+        .gap(3.)
+        .child(copy(t, "Local browser proxy · Last check", SMALL, t.muted))
+        .child(copy(t, detail, EMPH, t.ink).wrap().key("browser-local-state"));
+    if let Runtime::OtherProfile(name) = state {
+        status = status.child(
+            txt(t, name.to_owned(), SMALL, t.muted).wrap().key("browser-running-other-name"),
+        );
+    }
+    let mut bar = row()
+        .key("browser-local-controls")
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .child(status);
+    if startable && !has_profile(s) {
+        bar = bar.child(button(
+            "browser-add-source",
+            "Add a proxy source first",
+            Some(Icon::Sources),
+            t,
+            ready,
+            false,
+            |s, _| s.open_screen(super::Screen::Sources),
+        ));
+    } else if startable {
+        let id = id.to_owned();
+        let rev = revision.to_owned();
+        bar = bar.child(button(
+            "browser-start-proxy",
+            "Start proxy with these rules",
+            Some(Icon::Play),
+            t,
+            ready && !b.pending() && !b.changed_elsewhere,
+            true,
+            move |s, _| {
+                if s.ready()
+                    && current_policy(s, &id, &rev)
+                    && !s.browser.pending()
+                    && !s.browser.changed_elsewhere
+                    && has_profile(s)
+                    && matches!(local_runtime(s, &id, &rev), Runtime::Idle | Runtime::Failed)
+                {
+                    s.dispatch(
+                        Job::LocalStart,
+                        Call::plain("listener-start")
+                            .option("--browser-profile", &id)
+                            .option("--if-profile-revision", &rev),
+                    );
+                }
+            },
+        ));
+    } else if let Runtime::Current { session } | Runtime::Older { session } = state {
+        let id = id.to_owned();
+        let rev = revision.to_owned();
+        let session = session.to_owned();
+        bar = bar.child(button(
+            "browser-stop-proxy",
+            if matches!(state, Runtime::Older { .. }) {
+                "Stop the older session"
+            } else {
+                "Stop this browser proxy"
+            },
+            Some(Icon::Stop),
+            t,
+            ready,
+            false,
+            move |s, _| {
+                if !s.ready() || !current_policy(s, &id, &rev) {
+                    return;
+                }
+                // Also guard against actions held from a prior rendered view. The
+                // companion repeats the session check under the lifecycle lock.
+                if matches!(
+                    local_runtime(s, &id, &rev),
+                    Runtime::Current { session: now } | Runtime::Older { session: now }
+                        if now == session
+                ) {
+                    s.dispatch(
+                        Job::LocalStop,
+                        Call::plain("listener-stop").option("--if-session", &session),
+                    );
+                }
+            },
+        ));
+    }
+    bar = bar.child(icon_action(
+        t,
+        "browser-check-proxy",
+        "Check rules and local status",
+        Icon::Sync,
+        ready,
+        |s, _| run(s, Op::List),
+    ));
+    let mut block = col()
+        .key("browser-proxy-runtime")
+        .w_full()
+        .gap(4.)
+        .padding(9.)
+        .border(1., t.edge)
+        .radius(5.)
+        .fill(t.layer)
+        .child(bar);
+    if matches!(state, Runtime::Current { .. } | Runtime::Older { .. }) {
+        block = block.child(
+            copy(t, "Stopping disconnects apps using this local proxy.", SMALL, t.muted)
+                .wrap()
+                .key("browser-stop-scope"),
+        );
+    }
+    block
+}
+
 pub fn view(s: &State, t: Tone) -> El {
     let b = &s.browser;
     let ready = s.ready();
@@ -565,35 +765,6 @@ pub fn view(s: &State, t: Tone) -> El {
         .key("browser-limited-scope"),
     );
     if b.tools && saved {
-        if let Some(l) = s
-            .status
-            .as_ref()
-            .filter(|r| r.ok)
-            .and_then(|r| r.local_listener.as_ref())
-            .filter(|l| l.known())
-        {
-            let profile = b.draft_id.text.clone();
-            let revision = b.rev.clone().expect("saved revision");
-            out = out.child(button(
-                "browser-start-proxy",
-                "Start proxy with these rules",
-                Some(Icon::Play),
-                t,
-                ready
-                    && !pending
-                    && has_profile(s)
-                    && matches!(l.state.as_str(), "stopped" | "failed" | "owner_lost"),
-                false,
-                move |s, _| {
-                    s.dispatch(
-                        Job::LocalStart,
-                        Call::plain("listener-start")
-                            .option("--browser-profile", &profile)
-                            .option("--if-profile-revision", &revision),
-                    )
-                },
-            ));
-        }
         out = out.child(
             row()
                 .key("browser-profile-actions")
@@ -682,6 +853,9 @@ pub fn view(s: &State, t: Tone) -> El {
         info = info.child(copy(t, "Saved", SMALL, t.muted));
     }
     out = out.child(info);
+    if let Some(revision) = b.rev.as_deref() {
+        out = out.child(runtime_bar(s, t, revision));
+    }
     if !saved && !b.draft_id.text.is_empty() && !id_ok(b.draft_id.text.trim()) {
         out = out.child(
             copy(
@@ -858,6 +1032,15 @@ pub fn view(s: &State, t: Tone) -> El {
                 .child(copy(t, "All other domains", BODY, t.muted).grow(1.))
                 .child(copy(t, "Direct", BODY, t.muted)),
         )
+        .child(
+            copy(
+                t,
+                "Exact host, then longest suffix; unmatched sites go direct.",
+                SMALL,
+                t.muted,
+            )
+            .wrap(),
+        )
         .child(line(t).key("browser-trace-divider"));
     if saved {
         out = out.child(
@@ -950,6 +1133,33 @@ pub fn view(s: &State, t: Tone) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loaded_rules_require_scoped_session_and_exact_profile_revision() {
+        let mut listener: crate::cli::LocalListener = serde_json::from_value(json!({
+            "scope":"managed_loopback", "state":"running", "running":true,
+            "app_capture":false, "tun":false, "host":"127.0.0.1", "port":17891,
+            "session":"0123456789abcdef0123456789abcdef", "browser_profile":"dev",
+            "browser_revision":"a".repeat(64),
+        }))
+        .unwrap();
+        let rev = "a".repeat(64);
+        assert!(matches!(runtime(Some(&listener), "dev", &rev), Runtime::Current { .. }));
+        assert!(matches!(runtime(Some(&listener), "dev", &"b".repeat(64)), Runtime::Older { .. }));
+        assert_eq!(runtime(Some(&listener), "other", &rev), Runtime::OtherProfile("dev"));
+        listener.browser_revision = None;
+        assert_eq!(runtime(Some(&listener), "dev", &rev), Runtime::Unverified);
+        listener.browser_profile = None;
+        assert_eq!(runtime(Some(&listener), "dev", &rev), Runtime::NoBrowserProfile);
+        listener.browser_profile = Some("dev".into());
+        listener.browser_revision = Some(rev.clone());
+        listener.session = Some("invalid".into());
+        assert_eq!(runtime(Some(&listener), "dev", &rev), Runtime::Unverified);
+        listener.running = false;
+        listener.state = "stopped".into();
+        assert_eq!(runtime(Some(&listener), "dev", &rev), Runtime::Idle);
+    }
+
     #[test]
     fn duplicate_domains_are_scoped_by_match_type() {
         let mut m = Model::default();

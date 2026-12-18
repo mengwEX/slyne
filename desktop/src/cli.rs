@@ -49,6 +49,7 @@ pub struct LocalListener {
     pub port: Option<u16>,
     pub session: Option<String>,
     pub browser_profile: Option<String>,
+    pub browser_revision: Option<String>,
 }
 impl LocalListener {
     pub fn known(&self) -> bool {

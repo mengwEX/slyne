@@ -59,6 +59,8 @@ class Direct(socketserver.StreamRequestHandler):
 
 
 class Socks(socketserver.StreamRequestHandler):
+    allowed_hosts = (SELECTOR_HOST.encode(),)
+
     def exact(self, n):
         data = self.rfile.read(n)
         assert len(data) == n, "truncated fixture SOCKS message"
@@ -70,7 +72,7 @@ class Socks(socketserver.StreamRequestHandler):
         assert ver == 5 and 0 in self.exact(count)
         self.wfile.write(b"\x05\x00")
         assert self.exact(4) == b"\x05\x01\x00\x03", "expect requested hostname, not an arbitrary IP"
-        assert self.exact(self.exact(1)[0]) == SELECTOR_HOST.encode()
+        assert self.exact(self.exact(1)[0]) in self.allowed_hosts
         assert int.from_bytes(self.exact(2), "big") == self.server.target_port
         self.server.hit()
         if self.server.reject.is_set():

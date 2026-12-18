@@ -5,6 +5,11 @@ import argparse, contextlib, json, os, socket, socketserver, struct, subprocess,
 from pathlib import Path
 from live_node_selection import Direct, Socks, serving, local_port, kept, check_exit, SELECTOR_HOST, LOOP
 
+class BrowserPolicySocks(Socks):
+ # Both managed test hosts may be selected, according to the attached revision.
+ # The fixture still rejects any arbitrary host or port.
+ allowed_hosts=(SELECTOR_HOST.encode(),b'ordinary.slyne.test')
+
 class LabDNS(socketserver.BaseRequestHandler):
  # Two names, same 127.0.0.1; no forwarding and no external DNS dependency.
  def handle(self):
@@ -17,9 +22,10 @@ class LabDNS(socketserver.BaseRequestHandler):
   body=b''
   if allowed and kind==1:body=b'\xc0\x0c'+struct.pack('!HHIH',1,1,1,4)+socket.inet_aton(LOOP)
   sock.sendto(data[:2]+struct.pack('!HHHHH',0x8180 if allowed else 0x8183,1,int(bool(body)),0,0)+q+body,self.client_address)
-def native_session(a, root, base_env, gui, profile, running, exercise, stopped, prove):
+def native_session(a, root, base_env, gui, profile, running, exercise, stopped, prove, domain_points=None):
  """Drive the production X11 window, not a snapshot scene. XTEST only targets our private X server."""
- import ctypes as c, re, secrets
+ import re, secrets
+ root.mkdir(mode=0o700,exist_ok=True)
  assert not (os.environ.get('SLYNE_ALLOW_SYSTEM_X11')); display=next(n for n in range(320,431) if not Path(f'/tmp/.X{n}-lock').exists() and not Path(f'/tmp/.X11-unix/X{n}').exists())
  auth=root/'xauth';auth.touch(mode=0o600);xdg=root/'xdg-run';xdg.mkdir(mode=0o700)
  env={**base_env,'DISPLAY':f'127.0.0.1:{display}','XAUTHORITY':str(auth),'XDG_RUNTIME_DIR':str(xdg)}
@@ -59,11 +65,20 @@ x.XSync.argtypes=[c.c_void_p,c.c_int];x.XCloseDisplay.argtypes=[c.c_void_p]
 xt.XTestFakeMotionEvent.argtypes=[c.c_void_p,c.c_int,c.c_int,c.c_int,c.c_ulong]
 xt.XTestFakeButtonEvent.argtypes=[c.c_void_p,c.c_uint,c.c_int,c.c_ulong]
 assert xt.XTestFakeMotionEvent(p,-1,int(sys.argv[1]),int(sys.argv[2]),0);assert xt.XTestFakeButtonEvent(p,1,1,10);assert xt.XTestFakeButtonEvent(p,1,0,50);x.XSync(p,0);x.XCloseDisplay(p)"""
-  def click():subprocess.run([os.sys.executable,'-c',click_code,str(left+width-90),str(top+111)],env=env,check=True)
-  time.sleep(.85); click(); running(); exercise(); time.sleep(.65);click();stopped()
-  prove('native-x11',{'visible_native_window':True,'width':width,'height':height,'input':'XTEST mouse in dedicated authenticated Xvfb','real_data_then_stopped':True,'machine_wide_capture':False})
-  print('PASS: actual native X11 window visible, OS mouse click starts and stops the real core while data and independent routes are observed.')
-
+  def click(x,y):subprocess.run([os.sys.executable,'-c',click_code,str(left+x),str(top+y)],env=env,check=True)
+  time.sleep(.85)
+  if domain_points:
+   # Coordinates come from the same build's measured 1024x680 accessibility
+   # layout; the input and the data-plane checks below use the real X11 window.
+   assert (width,height)==(1024,680)
+   for p in domain_points[:2]:
+    click(*p);time.sleep(.45)
+   start_point,stop_point=domain_points[2:]
+  else:start_point=stop_point=(width-90,111)
+  click(*start_point); running(); exercise(); time.sleep(.65);click(*stop_point);stopped()
+  tag='native-x11-browser-policy' if domain_points else 'native-x11'
+  prove(tag,{'visible_native_window':True,'width':width,'height':height,'input':'XTEST mouse in dedicated authenticated Xvfb','real_data_then_stopped':True,'machine_wide_capture':False})
+  print(f'PASS: {tag}, OS mouse starts and stops the real core with verified data paths.')
 def main():
  a=argparse.ArgumentParser();a.add_argument('--cli',type=Path,required=True);a.add_argument('--engine',type=Path,required=True);a.add_argument('--gui',type=Path);a.add_argument('--proof',type=Path);a.add_argument('--xvfb',type=Path)
  a=a.parse_args(); cli=a.cli.resolve(strict=True); engine=a.engine.resolve(strict=True); gui=a.gui.resolve(strict=True) if a.gui else None
@@ -75,11 +90,18 @@ def main():
   env={k:v for k,v in os.environ.items() if k in ('PATH','LD_LIBRARY_PATH','FONTCONFIG_PATH','DISPLAY','XAUTHORITY','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS')}
   env.update(HOME=str(home),XDG_CONFIG_HOME=str(home),XDG_CACHE_HOME=str(home),TMPDIR=str(root),LANGUAGE='en_US',LANG='C.UTF-8',NO_PROXY=LOOP)
   dns=stack.enter_context(socketserver.UDPServer((LOOP,53),LabDNS)); threading.Thread(target=dns.serve_forever,kwargs={'poll_interval':.05},daemon=True).start();stack.callback(dns.shutdown)
-  target=serving(stack,Direct,'DIRECT').server_address[1];up=serving(stack,Socks,'UPSTREAM',target)
+  target=serving(stack,Direct,'DIRECT').server_address[1];up=serving(stack,BrowserPolicySocks,'UPSTREAM',target)
   profile.write_text(f'core = {json.dumps(str(engine))}\nport = {port}\nproxy_domains=[{json.dumps(SELECTOR_HOST)}]\n')
-  def action(op,*args,body=None,ok=True):
-   res=subprocess.run([cli,'--config',profile,'desktop',op,*args],text=True,input=json.dumps(body) if body is not None else None,capture_output=True,env=env,timeout=24)
-   v=json.loads(res.stdout);assert not res.stderr and v['ok']==ok and (res.returncode==0)==ok,(op,v,res.stderr)
+  def action(op,*args,body=None,ok=True,wait_for_start_lock=False):
+   end=time.monotonic()+2
+   while True:
+    res=subprocess.run([cli,'--config',profile,'desktop',op,*args],text=True,input=json.dumps(body) if body is not None else None,capture_output=True,env=env,timeout=24)
+    v=json.loads(res.stdout)
+    # A read can observe the authenticated live port just before the initial
+    # start request returns and releases its lock. Retry only that contention.
+    if not (wait_for_start_lock and v.get('error')=='listener_operation_busy' and time.monotonic()<end):break
+    time.sleep(.08)
+   assert not res.stderr and v['ok']==ok and (res.returncode==0)==ok,(op,v,res.stderr)
    for field in ('BEGIN CERTIFICATE','bearer','socks5://',str(engine)):assert field not in res.stdout
    return v
   def listener():return action('listener-status')['local_listener']
@@ -100,10 +122,20 @@ def main():
     a.proof.mkdir(parents=True,exist_ok=True)
     (a.proof/(tag+'.tree.json')).write_text(out);(a.proof/(tag+'.png')).write_bytes(snap.read_bytes())
    return out
+  page=[{'t':.35,'key':'nav-rules'},{'t':.78,'key':'rules-domains'}]
+  original_rules=[
+   {'kind':'exact','domain':SELECTOR_HOST,'route':'proxy'},
+   {'kind':'exact','domain':'ordinary.slyne.test','route':'direct'}
+  ]
+  browser_rev=action('browser-profile-save',body={'id':'docs','if_revision':None,'rules':original_rules})['profile']['revision']
+  if gui:
+   unconfigured=gui_run('no-source-before-start',page,2.5)
+   assert 'Add a proxy source first' in unconfigured and 'browser-start-proxy' not in unconfigured
+   source_page=gui_run('add-source-from-rules',page+[{'t':1.5,'key':'browser-add-source'}],2.5)
+   assert 'sources-page' in source_page and listener()['state']=='stopped'
   y=root/'qa.yml';y.write_text(f'proxies:\n - {{name: Test exit, type: socks5, server: {LOOP}, port: {up.server_address[1]}, udp: false}}\n')
   src=action('source-import',body={'source_id':'lab','label':'Acceptance','source':str(y)})['sources'][0]
   action('node-select',body={'source_id':src['id'],'node_id':src['nodes'][0]['id']})
-  browser_rev=action('browser-profile-save',body={'id':'docs','if_revision':None,'rules':[{'kind':'exact','domain':SELECTOR_HOST,'route':'proxy'}]})['profile']['revision']
   assert listener()['state']=='stopped'
   def cleanup():
    try:action('listener-stop')
@@ -116,19 +148,21 @@ def main():
     if v['state']==state:return v
     time.sleep(.12)
    raise AssertionError(('timeout',state,v))
-  def exercise():
+  def exercise(flipped=False):
    on=wait('running'); app=action('status')
    assert on['host']==LOOP and on['port']==port and not on['tun'] and not on['app_capture'] and not app['running'] and app['mode']=='unavailable'
-   assert action('listener-start' if on.get('browser_profile') is None else 'listener-status')['local_listener']['session']==on['session']
+   op='listener-start' if on.get('browser_profile') is None else 'listener-status'
+   assert action(op,wait_for_start_lock=op=='listener-start')['local_listener']['session']==on['session']
    with contextlib.ExitStack() as flows:
     x=kept(flows,port,SELECTOR_HOST,target); z=kept(flows,port,'ordinary.slyne.test',target)
-    check_exit(x,'selected-domain','UPSTREAM');check_exit(z,'ordinary-domain','DIRECT');assert up.count()>0
+    labels=('DIRECT','UPSTREAM') if flipped else ('UPSTREAM','DIRECT')
+    check_exit(x,'selected-domain',labels[0]);check_exit(z,'ordinary-domain',labels[1]);assert up.count()>0
     # A separately connected process/socket is not captured; diagnostics covers only the listener.
     with socket.create_connection((LOOP,target),timeout=3) as bypass:
      bypass.sendall(b'bypass\n');assert bypass.recv(64)==b'DIRECT:bypass\n'
     time.sleep(.3);diag=action('diagnostics')
     assert diag['live'] and diag['scope']=='relay_loopback' and diag['connection_count']>=2 and {x['route'] for x in diag['connections']} >= {'direct','upstream'},diag
-    prove('routes-and-scope',{'listener_state':on['state'],'app_running':app['running'],'app_mode':app['mode'],'local_host':on['host'],'local_port':port,'browser_profile':on.get('browser_profile'),'real_connections':diag['connections'],'totals':diag['totals'],'explicit_payload_results':['UPSTREAM','DIRECT','DIRECT (separate socket)']})
+    prove('updated-routes-and-scope' if flipped else 'routes-and-scope',{'listener_state':on['state'],'app_running':app['running'],'app_mode':app['mode'],'local_host':on['host'],'local_port':port,'browser_profile':on.get('browser_profile'),'real_connections':diag['connections'],'totals':diag['totals'],'explicit_payload_results':[*labels,'DIRECT (separate socket)']})
    return on
   if gui:
    res=gui_run('start-from-overview',[{'t':.85,'key':'power'}],4.0,during=exercise);assert 'Stop local proxy' in res and 'Only explicitly connected apps' in res and 'App capture unavailable' in res,res[-1800:]
@@ -151,15 +185,73 @@ def main():
     conn,_=stranger.accept();client.shutdown(socket.SHUT_WR);assert conn.recv(1)==b'';conn.close()
   assert action('listener-start','--browser-profile','docs','--if-profile-revision','0'*64,ok=False)['error']=='browser_profile_changed'
   if gui:
-   gui_run('start-from-domain-rules',[{'t':.35,'key':'nav-rules'},{'t':.72,'key':'rules-domains'},{'t':1.12,'key':'browser-tools'},{'t':1.58,'key':'browser-start-proxy'}],3.5)
+   active=gui_run('start-from-domain-rules',page+[{'t':1.72,'key':'browser-start-proxy'}],3.8)
+   assert 'This version is loaded locally' in active and 'Profile actions' in active
    b=wait('running')
   else:b=action('listener-start','--browser-profile','docs','--if-profile-revision',browser_rev)['local_listener']
   assert b['browser_revision']==browser_rev;assert b['browser_profile']=='docs' and b['session']!=old
   assert action('listener-stop','--if-session',old,ok=False)['error']=='listener_session_changed'
   exercise();assert action('listener-start',ok=False)['error']=='stop_current_listener_before_switching_policy'
-  action('listener-stop','--if-session',b['session']);assert wait('stopped')['state']=='stopped'
+  updated=None
+  if gui:
+   # Retain a second real saved policy to prove its view cannot stop the active one.
+   action('browser-profile-save',body={'id':'other','if_revision':None,'rules':[]})
+   other=gui_run('another-policy-does-not-stop',page+[
+    {'t':1.45,'key':'browser-choose'},{'t':1.80,'key':'browser-choice-other'}],2.95)
+   assert 'Another browser profile is loaded' in other
+   assert 'browser-stop-proxy' not in other and 'browser-start-proxy' not in other
+   assert listener()['session']==b['session']
+   changes=page+[
+    {'t':1.45,'key':'browser-rule-0'},{'t':1.80,'key':'send-direct'},{'t':2.05,'key':'browser-rule-done'},
+    {'t':2.45,'key':'browser-rule-1'},{'t':2.8,'key':'send-proxy'},{'t':3.05,'key':'browser-rule-done'}]
+   draft=gui_run('unsaved-cannot-activate',changes,3.65)
+   assert 'Saved version loaded; draft not applied' in draft and 'browser-start-proxy' not in draft
+   changed=gui_run('saved-revision-pending',changes+[{'t':3.40,'key':'browser-save'}],4.65)
+   assert 'An older version is still running' in changed and 'browser-start-proxy' not in changed,changed[-1600:]
+   updated=next(v['revision'] for v in action('browser-profiles')['profiles'] if v['id']=='docs')
+   assert updated!=browser_rev
+   old_session=listener();assert old_session['session']==b['session'] and old_session['browser_revision']==browser_rev
+   exercise() # Saving does not redirect either domain already using the local listener.
+   assert action('listener-start','--browser-profile','docs','--if-profile-revision',updated,ok=False)['error']=='browser_profile_changed'
+   off=gui_run('explicit-stop-older-rules',page+[{'t':1.65,'key':'browser-stop-proxy'}],3.2)
+   assert 'Saved rules are not running' in off and not wait('stopped')['running']
+   on=gui_run('start-saved-new-rules',page+[{'t':1.65,'key':'browser-start-proxy'}],3.7)
+   current=wait('running')
+   assert 'This version is loaded locally' in on and current['browser_revision']==updated
+   assert current['session']!=b['session']
+   assert action('listener-stop','--if-session',b['session'],ok=False)['error']=='listener_session_changed'
+   exercise(flipped=True)
+   # Refresh compares BOTH the current saved revision and the running one.
+   def external_save():
+    time.sleep(1.65)
+    res=action('browser-profile-save',body={'id':'docs','rules':original_rules,'if_revision':updated})
+    assert res['profile']['revision']==browser_rev
+   read=gui_run('refresh-after-external-save',page+[{'t':2.55,'key':'browser-check-proxy'}],3.65,during=external_save)
+   assert 'An older version is still running' in read and listener()['browser_revision']==updated
+   # An external CLI stop is visible on an explicit UI read and not inferred
+   # from a saved rule or any stale traffic counter.
+   def external_stop():
+    time.sleep(1.65)
+    action('listener-stop','--if-session',current['session'])
+   fresh=gui_run('refresh-after-external-stop',page+[{'t':2.55,'key':'browser-check-proxy'}],3.65,during=external_stop)
+   assert 'Saved rules are not running' in fresh and not wait('stopped')['running']
+   prove('browser-policy-revisions',{'different_loaded_revisions':True,'session_changed_only_on_explicit_restart':True,
+    'draft_unapplied':True,'another_policy_cannot_stop':True,'external_save_readback':True,'external_stop_readback':True,
+    'before':['UPSTREAM','DIRECT'],'after':['DIRECT','UPSTREAM']})
+  else:
+   action('listener-stop','--if-session',b['session']);assert wait('stopped')['state']=='stopped'
   assert action('listener-start','--browser-profile','absent',ok=False)['error']=='unknown_browser_profile'
-  if a.xvfb: native_session(a,root,env,gui,profile,lambda:wait('running'),exercise,lambda:wait('stopped'),prove)
+  if a.xvfb:
+   native_session(a,root,env,gui,profile,lambda:wait('running'),exercise,lambda:wait('stopped'),prove)
+   idle=gui_run('domain-control-layout',page,2.05)
+   def center(scene,key):
+    e=next(e for e in json.loads(scene)['elements'] if e.get('key')==key and not e.get('inert'))
+    x,y,w,h=e['rect']; return (round(x+w/2),round(y+h/2))
+   points=[center(idle,'nav-rules'),center(idle,'rules-domains'),center(idle,'browser-start-proxy'),center(on,'browser-stop-proxy')]
+   def verify_browser_window():
+    status=exercise()
+    assert status['browser_profile']=='docs' and status['browser_revision']==browser_rev
+   native_session(a,root/'browser-x11',env,gui,profile,lambda:wait('running'),verify_browser_window,lambda:wait('stopped'),prove,points)
   print('PASS: real local start/stop, selected upstream vs direct, independent socket and port owner untouched, observed bytes, exact stale-stop rejection, scoped browser policy, no transparent capture.')
 if __name__=='__main__': main()
 

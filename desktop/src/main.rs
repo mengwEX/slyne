@@ -173,6 +173,9 @@ impl State {
             ui::provider_flow::clear_input(self);
             self.message = "";
             self.poll_telemetry();
+            if to == Screen::Rules && self.domain_tab && !self.render_fixture {
+                ui::browser_rules::open(self);
+            }
             if to == Screen::Nodes {
                 self.refresh_running_exit();
             } else {
@@ -208,6 +211,8 @@ impl State {
             self.poll_telemetry();
             if self.screen == Screen::Nodes {
                 self.refresh_running_exit();
+            } else if self.screen == Screen::Rules && self.domain_tab && !self.render_fixture {
+                ui::browser_rules::open(self);
             }
         } else {
             self.live_selection = live_selection::Status::NotChecked;
@@ -523,7 +528,7 @@ impl State {
                     | Job::Quit
                     | Job::Sources
                     | Job::SelectNode
-                    | Job::Browser(_)
+                    | Job::Browser(ui::browser_rules::Op::Trace | ui::browser_rules::Op::Delete)
                     | Job::Update(_)
             ) {
                 None
