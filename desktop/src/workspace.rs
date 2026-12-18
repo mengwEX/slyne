@@ -3,7 +3,10 @@
 use super::*;
 use crate::cli::{Node, Source};
 use rune::{LineCap, Shape};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 pub(super) fn choice(s: &State) -> Option<(&Source, &Node)> {
     let sel = s.source_selection.as_ref()?;
@@ -391,7 +394,10 @@ fn running_exit(s: &State, t: Tone) -> El {
     } else { panel }
 }
 
-pub(super) fn nodes(s: &State, t: Tone) -> El {
+const NODE_WINDOW_THRESHOLD: usize = 48;
+const NODE_ROW_MIN_HEIGHT: f32 = 39.;
+
+pub(super) fn nodes(s: &State, t: Tone, a11y_active: bool) -> El {
     let Some(sources) = &s.sources else {
         return page()
             .child(header(t, "Nodes", el()))
@@ -538,7 +544,6 @@ pub(super) fn nodes(s: &State, t: Tone) -> El {
         out = out.child(menu);
     }
     let query = s.node_search.text.trim().to_lowercase();
-    let mut count = 0;
     let live_columns = matches!(&s.live_selection, crate::live_selection::Status::Active(_));
     out = out.child(line(t)).child(
         row()
@@ -548,74 +553,75 @@ pub(super) fn nodes(s: &State, t: Tone) -> El {
             .child(copy(t, "Source", SMALL, t.muted).grow(1.))
             .child(el().w(if live_columns { 160. } else { 80. })),
     );
-    for src in sources
+    let matched: Vec<_> = sources
         .iter()
-        .filter(|src| valid.is_none_or(|id| **id == src.id))
-    {
-        let named = src.label.to_lowercase().contains(&query);
-        for n in src
-            .nodes
-            .iter()
-            .filter(|n| named || n.label.to_lowercase().contains(&query))
-        {
-            let picked = s.source_selection.as_ref().is_some_and(|p| {
-                p.state == "available" && p.source_id == src.id && p.node_id == n.id
-            });
-            let id = src.id.clone();
-            let node = n.id.clone();
-            let key = format!("node-{id}-{node}");
-            let target = crate::live_selection::Key { source_id: id.clone(), node_id: node.clone() };
-            let live = matches!(&s.live_selection,
-                crate::live_selection::Status::Active(snapshot) if snapshot.current == target);
-            let apply = s.live_selection.apply(&target);
-            let live_slot = match apply {
-                Some(action) => button(&format!("apply-{key}"), "Use now", Some(Icon::Arrow), t, s.ready(),
-                    false, move |s, _| s.use_running_exit(action.clone())),
-                None if live => row().gap(4.).center_y()
-                    .child(glyph(Icon::Cable, 13., t.accent))
-                    .child(copy(t, "Running", SMALL, t.accent)),
-                None => el(),
-            };
-
-            out = out.child(
-                row()
-                    .key(format!("row-{key}"))
-                    .w_full()
-                    .min_h(39.)
-                    .gap(8.)
-                    .center_y()
-                    .child(
-                        row()
-                            .grow(1.)
-                            .min_w(0.)
-                            .gap(8.)
-                            .center_y()
-                            .child(glyph(
-                                if picked { Icon::Check } else { Icon::Node },
-                                17.,
-                                if picked { t.accent } else { t.muted },
-                            ))
-                            .child(
-                                txt(t, display_label(&n.label, 55), EMPH, t.ink)
-                                    .min_w(0.)
-                                    .wrap(),
-                            ),
-                    )
-                    .child(
-                        txt(t, display_label(&src.label, 35), BODY, t.muted)
-                            .grow(1.)
-                            .min_w(0.),
-                    )
-                    .child(row().w(if live_columns { 160. } else { 80. }).gap(4.).center_y()
-                        .child(if live_columns { live_slot.grow(1.).min_w(0.) } else { el() })
-                        .child(button(&key, if picked { "Saved" } else { "Save" }, None, t,
-                            s.ready() && !picked, false, move |s, _| s.select_node(&id, &node)))),
-            );
-            count += 1;
-        }
-    }
-    if count == 0 {
+        .enumerate()
+        .filter(|(_, src)| valid.is_none_or(|id| **id == src.id))
+        .flat_map(|(source_index, src)| {
+            let matches_source = query.is_empty() || src.label.to_lowercase().contains(&query);
+            let query = &query;
+            src.nodes
+                .iter()
+                .enumerate()
+                .filter(move |(_, n)| matches_source || n.label.to_lowercase().contains(query))
+                .map(move |(node_index, _)| (source_index, node_index))
+        })
+        .collect();
+    if matched.is_empty() {
         out = out.child(copy(t, "No matching nodes.", BODY, t.muted));
+    } else {
+        // An active screen reader or UI automation client can enumerate every row,
+        // including offscreen controls. Keep the same keys and focus paths in either mode.
+        let windowed = matched.len() >= NODE_WINDOW_THRESHOLD && !a11y_active;
+        let list = col()
+            .key("node-list")
+            .role("list")
+            .w_full()
+            .min_w(0.)
+            .gap(PAGE_GAP);
+        let list = if windowed {
+            let sources = Rc::new(sources.clone());
+            let entries = Rc::new(
+                matched
+                    .into_iter()
+                    .map(|(si, ni)| {
+                        let src = &sources[si];
+                        let node = &src.nodes[ni];
+                        (si, ni, format!("row-node-{}-{}", src.id, node.id))
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            let keys = entries.clone();
+            list
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows_key_with(
+                    entries.len(),
+                    NODE_ROW_MIN_HEIGHT,
+                    move |_: &State, i, emit| emit(&keys[i].2),
+                    move |s: &State, i| {
+                        let (si, ni, _) = entries[i];
+                        let src = &sources[si];
+                        node_row(s, t, src, &src.nodes[ni], live_columns).role("listitem")
+                    },
+                )
+                .virtual_overscan(1.0, 0.25)
+                .virtual_fill(rune::VirtualFill::Lazy)
+        } else {
+            list.children(matched.into_iter().map(|(si, ni)| {
+                let src = &sources[si];
+                node_row(s, t, src, &src.nodes[ni], live_columns).role("listitem")
+            }))
+        };
+        // Use Rune's logical row Tab traversal, not a roving group (one Tab stop).
+        // When all buttons are disabled, skip the list instead of mounting rows to find a stop.
+        let mut tab_region = col().key("node-tab-container").w_full().min_w(0.);
+        if windowed && s.ready() {
+            tab_region = tab_region
+                .selection_group(true)
+                .caret_browsing(true)
+                .caret_row_stops(true);
+        }
+        out = out.child(tab_region.child(list));
     }
     out.child(line(t)).child(
         copy(
@@ -628,6 +634,78 @@ pub(super) fn nodes(s: &State, t: Tone) -> El {
         .wrap(),
     )
 }
+fn node_row(s: &State, t: Tone, src: &Source, n: &Node, live_columns: bool) -> El {
+    let picked = s.source_selection.as_ref().is_some_and(|p| {
+        p.state == "available" && p.source_id == src.id && p.node_id == n.id
+    });
+    let id = src.id.clone();
+    let node = n.id.clone();
+    let key = format!("node-{id}-{node}");
+    let target = crate::live_selection::Key {
+        source_id: id.clone(),
+        node_id: node.clone(),
+    };
+    let live = matches!(&s.live_selection,
+        crate::live_selection::Status::Active(snapshot) if snapshot.current == target);
+    let live_slot = match s.live_selection.apply(&target) {
+        Some(action) => button(
+            &format!("apply-{key}"),
+            "Use now",
+            Some(Icon::Arrow),
+            t,
+            s.ready(),
+            false,
+            move |s, _| s.use_running_exit(action.clone()),
+        ),
+        None if live => row()
+            .gap(4.)
+            .center_y()
+            .child(glyph(Icon::Cable, 13., t.accent))
+            .child(copy(t, "Running", SMALL, t.accent)),
+        None => el(),
+    };
+    row()
+        .key(format!("row-{key}"))
+        .w_full()
+        .min_h(NODE_ROW_MIN_HEIGHT)
+        .gap(8.)
+        .center_y()
+        .child(
+            row()
+                .grow(1.)
+                .min_w(0.)
+                .gap(8.)
+                .center_y()
+                .child(glyph(
+                    if picked { Icon::Check } else { Icon::Node },
+                    17.,
+                    if picked { t.accent } else { t.muted },
+                ))
+                .child(txt(t, display_label(&n.label, 55), EMPH, t.ink).min_w(0.).wrap()),
+        )
+        .child(
+            txt(t, display_label(&src.label, 35), BODY, t.muted)
+                .grow(1.)
+                .min_w(0.),
+        )
+        .child(
+            row()
+                .w(if live_columns { 160. } else { 80. })
+                .gap(4.)
+                .center_y()
+                .child(if live_columns { live_slot.grow(1.).min_w(0.) } else { el() })
+                .child(button(
+                    &key,
+                    if picked { "Saved" } else { "Save" },
+                    None,
+                    t,
+                    s.ready() && !picked,
+                    false,
+                    move |s, _| s.select_node(&id, &node),
+                )),
+        )
+}
+
 /// Real samples on a 60-second elapsed-time axis. Never connect a hidden interval or invent zeros.
 fn trace(s: &State, t: Tone, width: f32) -> El {
     let latest = s.history.back().map(|x| x.0).unwrap_or_else(Instant::now);

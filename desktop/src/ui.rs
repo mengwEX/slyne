@@ -310,7 +310,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let compact = w < 820.;
     let workspace = match s.screen {
         Screen::Overview => workspace::overview(s, t, w - if compact { 105. } else { 215. }),
-        Screen::Nodes => workspace::nodes(s, t),
+        Screen::Nodes => workspace::nodes(s, t, cx.a11y_active()),
         Screen::Sources => match &s.sources {
             Some(a) => workspace::source_workspace(s, t, a, compact),
             None => legacy_sources(s, t),
@@ -364,8 +364,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(body)
 }
 
+const PAGE_GAP: f32 = 17.;
+
 fn page() -> El {
-    col().w_full().gap(17.).min_w(0.)
+    col().w_full().gap(PAGE_GAP).min_w(0.)
 }
 fn legacy_sources(s: &State, t: Tone) -> El {
     let existing = has_profile(s);
@@ -1045,6 +1047,107 @@ mod tests {
         rt.click("node-filter-menu");
         assert!(rt.state.node_filter_open);
         assert!(rt.find("source-filter-options").is_some());
+    }
+
+    #[cfg(target_os = "windows")]
+    fn many_nodes() -> rune::Runtime<State> {
+        let mut state = State::default();
+        crate::preview_fixture(&mut state, "unavailable", false, false);
+        state.screen = Screen::Nodes;
+        state.sources = Some(
+            ["alpha", "beta"]
+                .into_iter()
+                .map(|id| crate::cli::Source {
+                    id: id.into(),
+                    label: id.into(),
+                    allowance: None,
+                    nodes: (0..64)
+                        .map(|i| crate::cli::Node {
+                            id: format!("{i:032x}"),
+                            label: format!("Shared name {i}"),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        );
+        let mut rt = rune::Runtime::new(state, view, (1024., 680.), rune::Env::new(true, 1.));
+        rt.set_languages(["en-US"]);
+        rt.frame(0.);
+        rt
+    }
+
+    #[cfg(target_os = "windows")]
+    fn focused_control(rt: &rune::Runtime<State>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.key)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn next_tab(rt: &mut rune::Runtime<State>, shift: bool) -> Option<String> {
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Tab,
+            mods: rune::Mods {
+                shift,
+                ..Default::default()
+            },
+        });
+        rt.frame(1. / 60.);
+        focused_control(rt)
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windowed_nodes_preserve_tab_order_across_providers() {
+        let mut rt = many_nodes();
+        let mounted = rt
+            .elements()
+            .iter()
+            .filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("row-node-")))
+            .count();
+        assert!((1..48).contains(&mounted));
+        rt.update(|_, tx| tx.focus("node-filter-menu", true));
+        rt.frame(0.);
+
+        let expected: Vec<_> = ["alpha", "beta"]
+            .into_iter()
+            .flat_map(|id| (0..64).map(move |i| format!("node-{id}-{i:032x}")))
+            .collect();
+        for key in &expected {
+            assert_eq!(next_tab(&mut rt, false).as_deref(), Some(key.as_str()));
+        }
+        for key in expected.iter().rev().skip(1) {
+            assert_eq!(next_tab(&mut rt, true).as_deref(), Some(key.as_str()));
+        }
+        assert_eq!(next_tab(&mut rt, true).as_deref(), Some("node-filter-menu"));
+
+        // An update can disable every row button. Tab must skip the disabled list, not
+        // search it row by row or get stuck at a group stop.
+        rt.update(|s, _| s.busy = true);
+        rt.frame(0.);
+        assert_eq!(next_tab(&mut rt, false).as_deref(), Some("nav-overview"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn active_accessibility_can_reach_previously_unmounted_nodes() {
+        let mut rt = many_nodes();
+        let first = format!("node-alpha-{:032x}", 0);
+        let last = format!("node-beta-{:032x}", 63);
+        assert!(rt.find(&last).is_none());
+        rt.update(|_, tx| tx.focus(first.as_str(), true));
+        rt.frame(0.);
+        let offset = rt.scroll_offset_f64("nodes-page");
+        rune::a11y::tree::activate(&mut rt.core_mut().semantic_host(), "Slyne test");
+        rt.frame(0.);
+        assert_eq!(focused_control(&rt).as_ref(), Some(&first));
+        assert_eq!(rt.scroll_offset_f64("nodes-page"), offset);
+        let tree = rt.accessibility_tree();
+        assert!(tree.nodes.iter().any(|(_, node)| node.author_id() == Some(last.as_str())));
+        assert!(rt.accessibility_action(&last, rune::a11y::Action::Focus, None));
+        rt.frame(0.);
+        assert_eq!(focused_control(&rt).as_ref(), Some(&last));
     }
 
     #[cfg(target_os = "windows")]
