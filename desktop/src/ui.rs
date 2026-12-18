@@ -321,6 +321,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     Screen::Activity => "activity-page",
                     Screen::Settings => "settings-page",
                 })
+                // A route changes documents, not rows within the same document. Keep
+                // other controls' motion but never paint outgoing and incoming pages together.
+                .mount_whole()
+                .transition(rune::Transition::none())
                 .scroll(ScrollSpec::default())
                 .min_h(0.)
                 .grow(1.),
@@ -946,6 +950,85 @@ fn settings(s: &State, t: Tone) -> El {
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+
+    // Use actual input and the first draw, not Runtime::click or settle after a switch:
+    // that would hide a short-lived outgoing tree.
+    #[test]
+    fn routes_replace_visible_content_in_one_frame() {
+        let pages = [
+            (Screen::Overview, "nav-overview", "overview-page"),
+            (Screen::Nodes, "nav-nodes", "nodes-page"),
+            (Screen::Sources, "nav-sources", "sources-page"),
+            (Screen::Rules, "nav-rules", "rules-page"),
+            (Screen::Activity, "nav-activity", "activity-page"),
+            (Screen::Settings, "nav-settings", "settings-page"),
+        ];
+        for (from, _, old_key) in pages {
+            for (to, navigation, new_key) in pages {
+                if from == to {
+                    continue;
+                }
+                let mut state = State::default();
+                crate::preview_fixture(&mut state, "unavailable", false, false);
+                state.screen = from;
+                let mut rt = rune::Runtime::new(state, view, (1024., 680.), rune::Env::new(true, 1.));
+                rt.set_languages(["zh-CN"]);
+                rt.frame(0.);
+                let (x, y) = rt.find(navigation).expect("navigation target");
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(1. / 60.);
+                assert!(rt.state.screen == to, "{old_key} -> {new_key}: not dispatched");
+                assert!(rt.find(old_key).is_none(), "{old_key} is still actionable");
+                let elements = rt.elements();
+                assert!(!elements.iter().any(|e| e.exiting && e.text.is_some() && e.opacity > 0.01),
+                    "{old_key} -> {new_key}: outgoing text is still drawn");
+                assert!(elements.iter().any(|e| e.key.as_deref() == Some(new_key)
+                    && !e.exiting && e.opacity >= 0.999),
+                    "{old_key} -> {new_key}: destination was not drawn whole");
+            }
+        }
+    }
+
+    #[test]
+    fn switching_by_keyboard_releases_the_old_scroll_and_controls() {
+        let mut state = State::default();
+        crate::preview_fixture(&mut state, "unavailable", false, false);
+        state.screen = Screen::Nodes;
+        state.sources = Some(vec![crate::cli::Source {
+            id: "local".into(), label: "Local".into(), allowance: None,
+            nodes: (0..30).map(|i| crate::cli::Node {
+                id: format!("{i}"), label: format!("Test {i}"),
+            }).collect(),
+        }]);
+        let mut rt = rune::Runtime::new(state, view, (1024., 680.), rune::Env::new(true, 1.));
+        rt.set_languages(["en-US"]);
+        rt.frame(0.);
+        rt.click("node-search");
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("node-search") && e.focused));
+        let (x, y) = rt.find("nodes-page").expect("node scrollport");
+        assert!(rt.scroll_max_f64("nodes-page").unwrap().1 > 0.);
+        rt.wheel(x, y, -128.);
+        for _ in 0..20 { rt.frame(1. / 60.); }
+        assert!(rt.scroll_offset_f64("nodes-page").unwrap().1 > 0.);
+        rt.focus_by_role_in("main-navigation", "button", "Settings");
+        let space = rune::KeyEvent { key: rune::Key::Text(" ".into()), mods: Default::default() };
+        rt.key(space.clone());
+        rt.frame(1. / 60.);
+        rt.key_up(space);
+        rt.frame(1. / 60.);
+        assert!(rt.state.screen == Screen::Settings);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("nav-settings") && e.focused));
+        assert!(rt.find("node-filter-menu").is_none());
+        assert!(rt.find("node-search").is_none());
+        assert!(rt.find("nodes-page").is_none());
+        assert!(rt.find("settings-page").is_some());
+        rt.click("nav-nodes");
+        rt.click("node-filter-menu");
+        assert!(rt.state.node_filter_open);
+        assert!(rt.find("source-filter-options").is_some());
+    }
 
     #[test]
     fn view_tracks_rune_os_appearance_and_language() {
