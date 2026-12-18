@@ -1,0 +1,46 @@
+{
+  "date_utc": "2026-12-18",
+  "base": "d8029b264221f067fccae1fadfcc705e79cfc8ef",
+  "scope": "Source candidate only, Linux x86_64, dedicated loopback/PID namespace and authenticated Xvfb",
+  "entry_point": "tests/desktop_managed_listener.py",
+  "fixture_engine": "Mihomo 1.19.35",
+  "binaries": {
+    "relay-rs": "c65ccf742e1ba1f3c1f86dc8c9a8c322808033c2b1a637e112cb7de4895cc140",
+    "relay-rs-desktop": "81e0e6f1552e1e5ba4f3d4a705996743d510d9f2a1423bb1d28fd949fb167d34"
+  },
+  "desktop_unit_tests_passed": 22,
+  "layout_checks": [
+    "675x480, dark and 1.5 scale, zh-CN controls",
+    "1024x680 light and 1.0 scale, zh-CN controls",
+    "first keyboard focus on Split routing and route replacement without outgoing content"
+  ],
+  "actual_app_workflow": {
+    "native_window_input": true,
+    "real_processes_same_name_distinct_case_paths": true,
+    "first_source_file_import_returns_to_split": true,
+    "rules_saved_independently": true,
+    "exit_observed_rule_retained": true,
+    "capture": false,
+    "loopback_auto_started": false
+  },
+  "native_first_source": "OS click entered the source form; the file dialog result was supplied by accessibility replay. The real companion imported the fixture and returned to Split routing.",
+  "native_input": "XTEST mouse and text on normal English 1024x680 windows against isolated test processes, real companion and real listener",
+  "traffic_proof": "Real explicit loopback traffic and independent direct socket; real selected rule revisions and two fixtures. No app attribution or global OS capture.",
+  "private_screenshot_sha256": {
+    "Slyne-01-分流首屏.png": "fd8d12e8d6892c537aabf7a6c7b21957c0992733e2ea55f2ff83471aef195609",
+    "Slyne-02-添加代理源.png": "17a1215aa00f97e5ebe3b7d655321d201a0afb7c8c65d997b9e8ea4a0be758a0",
+    "Slyne-03-同名应用分别保存.png": "fc2a862327d5023862e3196e8d714f74ec5171f41662634bb7fb61ebc3cecb4d",
+    "Slyne-04-进程退出后规则保留.png": "d82d3425da9a7360cf34e87feb6655b88e5349f9e486643def554bf0df3a0468"
+  },
+  "not_validated": [
+    "Windows or macOS window, package or install",
+    "GPU rendering, game traffic or game latency",
+    "system-wide or transparent app capture",
+    "external subscription or real browser PAC adoption",
+    "visual acceptance by the user"
+  ],
+  "additional_regressions": [
+    "actual multi-source import, node search and preferred-exit persistence",
+    "real local-listener throughput and recent redacted log sample in Connections"
+  ]
+}

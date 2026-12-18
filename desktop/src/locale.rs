@@ -43,7 +43,23 @@ impl Locale {
             return source;
         }
         match source {
-            "Overview" => "概览",
+            "Split routing" => "分流",
+            "Local proxy" => "本地代理",
+            "Add a proxy source to start" => "添加代理源后可启动",
+            "Local proxy is stopped" => "本地代理未启动",
+            "Checking local proxy…" => "正在核实本地代理…",
+            "Local proxy state is unverified" => "本地代理状态未核实",
+            "Saved intent only" => "仅保存规则",
+            "Unmanaged" => "不接管",
+            "Saved rules" => "已保存规则",
+            "App rule saved. Existing traffic unchanged." => "已保存应用规则，未改变现有流量。",
+            "Could not confirm the saved app rule. Refresh to check." => "未能确认规则已保存，请刷新查看。",
+            "Not seen running" => "未发现运行",
+            "Running state unknown" => "运行状态未核实",
+            "Running apps could not be verified. You can still add an app." => "无法核实运行中的应用，仍可手动添加。",
+            "Reading running apps…" => "正在读取运行中的应用…",
+            "No saved app rules." => "还没有保存应用规则。",
+            "Search to narrow the application list." => "可搜索应用以缩小范围。",
             "Metadata read" => "信息读取时间",
             "Could not verify this refresh. Reload the source list to check." => {
                 "未能确认本次更新，请重新读取来源以核对。"

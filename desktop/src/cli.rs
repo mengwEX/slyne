@@ -80,6 +80,7 @@ pub struct Reply {
     #[serde(default)]
     pub mode: String,
     pub apps: Option<Vec<Application>>,
+    pub running_inventory: Option<String>,
     #[serde(default)]
     pub subscription_configured: bool,
     pub sources: Option<Vec<Source>>,
@@ -101,6 +102,11 @@ pub struct Reply {
 }
 
 impl Reply {
+    pub fn saved_app_intent(&self) -> bool {
+        self.ok && self.schema == Some(1) && self.scope.is_none()
+            && self.browser_wire.applied_live == Some(false)
+    }
+
     pub fn active(&self) -> bool {
         self.ok && self.running && self.mode == "app-routing"
     }

@@ -103,11 +103,11 @@ def run_test(gui, cli, root, out=None, theme="dark", scale="1"):
     assert {n["label"] for n in new_work["nodes"]} == {"Renamed Central", "East"}
     assert next(n["id"] for n in new_work["nodes"] if n["label"] == "Renamed Central") == work["nodes"][0]["id"]
     assert any(a["path"] == str(app) and a["selected"] for a in query("apps")["apps"])
-    assert "Source saved." in log_tree and "Selection saved." in log_tree
+    assert "Source saved." in log_tree and "App rule saved. Existing traffic unchanged." in log_tree
     # Independent durable state: missing selected exit must not silently fall back to Work.
     replacement=save_fixture("no-central.json", [("Different",30140)])
     changed=replay("missing",[tap(.2,"nav-sources"),tap(.62,"source-"+personal["id"]),
-        tap(.99,"refresh-source-file"),file_response(1.3,replacement),tap(2.0,"nav-overview")],2.7)
+        tap(.99,"refresh-source-file"),file_response(1.3,replacement),tap(2.0,"nav-rules")],2.7)
     assert "Saved node no longer in source" in changed and "Choose an exit" in changed
     missing=query("sources")["selection"]
     assert missing["source_id"]==personal["id"] and missing["state"]=="missing"

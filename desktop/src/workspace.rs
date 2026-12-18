@@ -176,11 +176,15 @@ fn source_form(s: &State, t: Tone) -> El {
                 "Cancel",
                 None,
                 t,
-                s.sources.as_ref().is_some_and(|a| !a.is_empty()),
+                s.return_to_split_after_source
+                    || s.sources.as_ref().is_some_and(|a| !a.is_empty()),
                 false,
                 |s, _| {
                     super::provider_flow::clear_input(s);
                     s.source_form = false;
+                    if s.return_to_split_after_source {
+                        s.open_screen(Screen::Rules);
+                    }
                 },
             )),
     )
@@ -777,181 +781,91 @@ fn trace(s: &State, t: Tone, width: f32) -> El {
                 .text("Observed download and upload over the last minute"),
         )
 }
-pub(super) fn overview(s: &State, t: Tone, width: f32) -> El {
-    let observed = s.telemetry_state == Some(TelemetryState::Observed);
+pub(super) fn local_proxy(s: &State, t: Tone) -> El {
     let listener = s
-        .status
-        .as_ref()
-        .filter(|r| r.ok)
-        .and_then(|r| r.local_listener.as_ref())
-        .filter(|l| l.known());
-    let primary = match listener {
-        Some(l) if l.on() => {
-            let session = l.session.clone().expect("verified session");
-            button(
-                "power",
-                "Stop local proxy",
-                Some(Icon::Stop),
-                t,
-                s.ready(),
-                true,
-                move |s, _| {
-                    s.dispatch(
-                        Job::LocalStop,
-                        Call::plain("listener-stop").option("--if-session", &session),
-                    )
-                },
-            )
-        }
-        Some(l)
-            if matches!(l.state.as_str(), "stopped" | "failed" | "owner_lost")
-                && has_profile(s) =>
-        {
-            button(
-                "power",
-                "Start local proxy",
-                Some(Icon::Play),
-                t,
-                s.ready(),
-                true,
-                |s, _| s.dispatch(Job::LocalStart, Call::plain("listener-start")),
-            )
-        }
-        _ if !has_profile(s) => new_source(s, t),
-        _ => button(
-            "inspect-status",
-            "Check status",
-            Some(Icon::Sync),
-            t,
-            s.ready(),
-            false,
-            |s, _| s.refresh(),
-        ),
-    };
-    let mut out = page().child(header(t, "Overview", primary));
-    if let Some(l) = listener.filter(|l| l.on()) {
-        let mut address = format!("127.0.0.1:{}", l.port.unwrap_or(0));
+        .status.as_ref().filter(|r| r.ok)
+        .and_then(|r| r.local_listener.as_ref()).filter(|l| l.known());
+    let stopped = listener.is_some_and(|l| {
+        !l.running && matches!(l.state.as_str(), "stopped" | "failed" | "owner_lost")
+    });
+    let no_source = s.sources.as_ref().is_some_and(|a| a.is_empty())
+        && s.status.as_ref().is_some_and(|r| r.ok && !r.subscription_configured);
+    let missing_exit = s.source_selection.as_ref().is_some_and(|p| p.state == "missing");
+    let status = if let Some(l) = listener.filter(|l| l.on()) {
+        let mut endpoint = format!("{}:{}", l.host.as_deref().unwrap_or_default(), l.port.unwrap_or_default());
         if let Some(name) = &l.browser_profile {
-            address.push_str(" · ");
-            address.push_str(name);
+            endpoint.push_str(" · ");
+            endpoint.push_str(name);
         }
-        out = out.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.)
-                .child(glyph(Icon::Split, 16., t.accent))
-                .child(txt(t, address, EMPH, t.ink))
-                .child(copy(t, "Only explicitly connected apps", SMALL, t.muted)),
-        );
-    }
-    if let Some(notice) = source_notice(s, t) {
-        out = out.child(
-            row()
-                .center_y()
-                .gap(9.)
-                .child(txt(t, notice, EMPH, t.muted).grow(1.))
-                .child(button(
-                    "change-exit",
-                    "Choose an exit",
-                    Some(Icon::Arrow),
-                    t,
-                    true,
-                    false,
-                    |s, _| s.open_screen(Screen::Nodes),
-                )),
-        );
-    }
-    out = out.child(line(t));
-    if let Some(rate) = s
-        .traffic
-        .as_ref()
-        .filter(|_| observed)
-        .and_then(|r| r.rate.as_ref())
-    {
-        let meter = |icon: Icon, label: &str, value: u64| {
-            row()
-                .grow(1.)
-                .gap(7.)
-                .center_y()
-                .child(glyph(icon, 16., t.muted))
-                .child(
-                    col()
-                        .gap(3.)
-                        .child(copy(t, label, SMALL, t.muted))
-                        .child(txt(t, format!("{}/s", telemetry::bytes(value)), RATE, t.ink)),
-                )
-        };
-        out = out
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.)
-                    .center_y()
-                    .child(copy(t, "Local listener observed", H2, t.ink).grow(1.))
-                    .child(copy(t, "Last 60 s", SMALL, t.muted)),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .gap(18.)
-                    .child(meter(Icon::Down, "Download", rate.download_bps))
-                    .child(meter(Icon::Up, "Upload", rate.upload_bps)),
-            )
-            .child(if s.history.len() >= 2 {
-                col().w_full().gap(3.).child(trace(s, t, width)).child(
-                    row()
-                        .w_full()
-                        .justify_between()
-                        .child(copy(t, "−60 s", SMALL, t.muted))
-                        .child(copy(t, "Now", SMALL, t.muted)),
-                )
-            } else {
-                copy(t, "Collecting the first samples…", SMALL, t.muted)
-            })
-            .child(copy(
-                t,
-                "Only traffic that enters the local listener is measured.",
-                SMALL,
-                t.muted,
-            ));
+        col().min_w(0.).gap(3.)
+            .child(txt(t, endpoint, EMPH, t.ink).wrap())
+            .child(copy(t, "Only explicitly connected apps", SMALL, t.muted).wrap())
     } else {
-        let label = match s.telemetry_state {
-            Some(TelemetryState::NotEnabled) => "Engine diagnostics are not enabled.",
-            Some(TelemetryState::Stopped) => "The local Slyne listener has stopped.",
-            Some(TelemetryState::Unavailable) => "No verified local listener data.",
-            _ => "Checking listener observations",
+        let detail = if no_source {
+            t.lang.text("Add a proxy source to start")
+        } else if let Some(problem) = source_notice(s, t) {
+            problem
+        } else if stopped {
+            t.lang.text("Local proxy is stopped")
+        } else if s.busy || s.status.is_none() && s.message.is_empty() {
+            t.lang.text("Checking local proxy…")
+        } else {
+            t.lang.text("Local proxy state is unverified")
         };
-        out = out.child(
-            col()
-                .w_full()
-                .gap(8.)
-                .py(20.)
-                .child(glyph(Icon::Activity, 23., t.muted))
-                .child(copy(t, label, H2, t.ink))
-                .child(copy(
-                    t,
-                    "No machine-wide traffic is measured.",
-                    BODY,
-                    t.muted,
-                )),
-        );
+        txt(t, detail, BODY, t.muted).wrap()
+    };
+    let action = if let Some(l) = listener.filter(|l| l.on()) {
+        let session = l.session.clone().expect("verified session");
+        button("power", "Stop local proxy", Some(Icon::Stop), t, s.ready(), true, move |s, _| {
+            s.dispatch(Job::LocalStop, Call::plain("listener-stop").option("--if-session", &session));
+        })
+    } else if no_source {
+        button("split-add-source", "Add source", Some(Icon::Plus), t, s.ready(), true, |s, _| {
+            s.begin_first_source();
+        })
+    } else if missing_exit {
+        button("change-exit", "Choose an exit", Some(Icon::Arrow), t, true, false, |s, _| {
+            s.open_screen(Screen::Nodes);
+        })
+    } else if stopped && has_profile(s) {
+        button("power", "Start local proxy", Some(Icon::Play), t, s.ready(), true, |s, _| {
+            s.dispatch(Job::LocalStart, Call::plain("listener-start"));
+        })
+    } else {
+        button("inspect-status", "Check status", Some(Icon::Sync), t, s.ready(), false, |s, _| {
+            s.refresh();
+        })
+    };
+    row().key("split-local-proxy").w_full().gap(12.).padding(10.).center_y()
+        .radius(6.).border(1., t.edge).fill(t.layer)
+        .child(glyph(Icon::Cable, 18., t.muted))
+        .child(col().grow(1.).min_w(0.).gap(4.)
+            .child(copy(t, "Local proxy", EMPH, t.ink)).child(status))
+        .child(action)
+}
+
+pub(super) fn connection_rates(s: &State, t: Tone, width: f32) -> Option<El> {
+    if s.telemetry_state != Some(TelemetryState::Observed) {
+        return None;
     }
-    out.child(line(t)).child(
-        row()
-            .w_full()
-            .gap(9.)
-            .center_y()
-            .child(glyph(Icon::Activity, 18., t.muted))
-            .child(copy(t, "Connections & logs", EMPH, t.ink).grow(1.))
-            .child(button(
-                "open-activity",
-                "View activity",
-                Some(Icon::Arrow),
-                t,
-                true,
-                false,
-                |s, _| s.open_screen(Screen::Activity),
-            )),
-    )
+    let rate = s.traffic.as_ref()?.rate.as_ref()?;
+    let meter = |icon: Icon, label: &str, value: u64| {
+        row().gap(7.).grow(1.).center_y()
+            .child(glyph(icon, 16., t.muted))
+            .child(copy(t, label, SMALL, t.muted))
+            .child(txt(t, format!("{}/s", telemetry::bytes(value)), EMPH, t.ink))
+    };
+    let mut rates = col().key("measured-local-rates").w_full().gap(7.)
+        .child(copy(t, "Local listener observed", H2, t.ink))
+        .child(row().gap(14.)
+            .child(meter(Icon::Down, "Download", rate.download_bps))
+            .child(meter(Icon::Up, "Upload", rate.upload_bps)));
+    if s.history.len() >= 2 {
+        rates = rates.child(trace(s, t, width)).child(row().w_full()
+            .child(copy(t, "−60 s", SMALL, t.muted)).child(el().grow(1.))
+            .child(copy(t, "Now", SMALL, t.muted)));
+    } else {
+        rates = rates.child(copy(t, "Collecting the first samples…", SMALL, t.muted));
+    }
+    Some(rates)
 }

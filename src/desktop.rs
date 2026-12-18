@@ -241,7 +241,9 @@ fn run(action: Action, path: &Path) -> Result<Value> {
             let settings = read_settings(path)?;
             let selected = selection_list(&settings);
             let mut apps = BTreeMap::new();
-            for p in running_apps()? {
+            let inventory = running_apps();
+            let running_inventory = if inventory.is_ok() { "available" } else { "unavailable" };
+            for p in inventory.unwrap_or_default() {
                 apps.insert(path_key(&p), (p, true, false));
             }
             for p in selected {
@@ -259,7 +261,7 @@ fn run(action: Action, path: &Path) -> Result<Value> {
                     json!({"path":path,"name":name,"running":running,"selected":selected})
                 })
                 .collect();
-            Ok(json!({"schema":1,"ok":true,"apps":apps}))
+            Ok(json!({"schema":1,"ok":true,"apps":apps,"running_inventory":running_inventory}))
         }
         Action::Select => {
             let input: Selection = read_input()?;
@@ -457,7 +459,50 @@ fn running_apps() -> Result<Vec<String>> {
     Ok(results)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn running_apps() -> Result<Vec<String>> {
-    Ok(Vec::new())
+    use std::{collections::BTreeSet, os::fd::AsRawFd, os::unix::fs::MetadataExt};
+
+    // Inventory only; don't inspect command lines, environments, or another
+    // user's executable. The open proc directory anchors a PID across exit/reuse.
+    let owner = fs::metadata("/proc/self").context("cannot read current process owner")?.uid();
+    let own_executable = fs::read_link("/proc/self/exe").context("executable inventory unavailable")?;
+    let mut paths = BTreeSet::new();
+    for entry in fs::read_dir("/proc").context("executable inventory unavailable")?.flatten() {
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()))
+        {
+            continue;
+        }
+        let pid_dir = entry.path();
+        if !fs::metadata(&pid_dir).is_ok_and(|m| m.uid() == owner) {
+            continue;
+        }
+        let Ok(dir) = fs::File::open(pid_dir) else {
+            continue;
+        };
+        if !dir.metadata().is_ok_and(|m| m.uid() == owner) {
+            continue;
+        }
+        let Ok(exe) = fs::read_link(format!("/proc/self/fd/{}/exe", dir.as_raw_fd())) else {
+            continue;
+        };
+        if exe == own_executable || !exe.is_absolute() {
+            continue;
+        }
+        let Some(path) = exe.to_str().filter(|path| {
+            path.len() <= 4096 && !path.chars().any(char::is_control) && !path.ends_with(" (deleted)")
+        }) else {
+            continue;
+        };
+        paths.insert(path.to_owned());
+    }
+    Ok(paths.into_iter().collect())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn running_apps() -> Result<Vec<String>> {
+    anyhow::bail!("running application inventory is unavailable on this platform")
 }

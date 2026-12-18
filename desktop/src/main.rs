@@ -20,7 +20,6 @@ use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
-    Overview,
     Nodes,
     Sources,
     Rules,
@@ -61,6 +60,8 @@ struct State {
     cli: Option<Cli>,
     tray_ready: bool,
     apps: Vec<Application>,
+    running_inventory: Option<bool>,
+    pending_app_rule: Option<(String, bool)>,
     subscription: SecretInput,
     status: Option<Reply>,
     sources: Option<Vec<Source>>,
@@ -70,6 +71,7 @@ struct State {
     live_check_queued: bool,
     source_focus: Option<String>,
     source_form: bool,
+    return_to_split_after_source: bool,
     provider: ui::provider_flow::Model,
     updater: updates_panel::Model,
     plan_details_for: Option<String>,
@@ -84,9 +86,9 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            screen: Screen::Overview,
+            screen: Screen::Rules,
             section: SettingsSection::Diagnostics,
-            filter: AppFilter::Selected,
+            filter: AppFilter::Running,
             search: rune::TextEdit::new(""),
             domain_tab: false,
             browser: Default::default(),
@@ -106,6 +108,8 @@ impl Default for State {
             cli: None,
             tray_ready: false,
             apps: vec![],
+            running_inventory: None,
+            pending_app_rule: None,
             subscription: SecretInput::new(""),
             status: None,
             sources: None,
@@ -115,6 +119,7 @@ impl Default for State {
             live_check_queued: false,
             source_focus: None,
             source_form: false,
+            return_to_split_after_source: false,
             provider: Default::default(),
             updater: Default::default(),
             plan_details_for: None,
@@ -166,6 +171,9 @@ impl State {
 
     fn open_screen(&mut self, to: Screen) {
         if self.screen != to {
+            if self.screen == Screen::Sources {
+                self.return_to_split_after_source = false;
+            }
             self.screen = to;
             self.traffic = None;
             self.history.clear();
@@ -185,6 +193,16 @@ impl State {
         }
     }
 
+    fn begin_first_source(&mut self) {
+        if self.screen != Screen::Rules || !self.ready() {
+            return;
+        }
+        self.open_screen(Screen::Sources);
+        self.return_to_split_after_source = true;
+        self.source_form = true;
+        self.source_label = rune::TextEdit::new("");
+    }
+
     fn open_activity_tab(&mut self, logs: bool) {
         if self.log_tab != logs {
             self.log_tab = logs;
@@ -198,7 +216,6 @@ impl State {
             return None;
         }
         match self.screen {
-            Screen::Overview => Some(telemetry::Panel::Traffic),
             Screen::Activity if self.log_tab => Some(telemetry::Panel::EngineLog),
             Screen::Activity => Some(telemetry::Panel::Traffic),
             _ => None,
@@ -501,11 +518,17 @@ impl State {
     }
 
     fn select(&mut self, path: &str, enabled: bool) {
+        if self.busy || self.app.is_none() || self.cli.is_none() {
+            return;
+        }
         match Call::json(
             "select",
             serde_json::json!({"path": path, "enabled": enabled}),
         ) {
-            Ok(call) => self.dispatch(Job::Select, call),
+            Ok(call) => {
+                self.pending_app_rule = Some((path.to_owned(), enabled));
+                self.dispatch(Job::Select, call);
+            }
             Err(error) => self.message = error,
         }
     }
@@ -528,6 +551,7 @@ impl State {
                     | Job::Quit
                     | Job::Sources
                     | Job::SelectNode
+                    | Job::Select
                     | Job::Browser(ui::browser_rules::Op::Trace | ui::browser_rules::Op::Delete)
                     | Job::Update(_)
             ) {
@@ -556,6 +580,17 @@ impl State {
     fn finish(&mut self, job: Job, outcome: Completion, tx: &mut Tx) {
         self.busy = false;
         let success = outcome.primary.as_ref().is_ok_and(|r| r.ok);
+        let intent_confirmed = if job == Job::Select {
+            let receipt = outcome.primary.as_ref().is_ok_and(Reply::saved_app_intent);
+            let persisted = outcome.apps.as_ref().and_then(|a| a.as_ref().ok())
+                .filter(|r| r.ok && r.schema == Some(1)).and_then(|r| r.apps.as_ref());
+            let requested = self.pending_app_rule.take();
+            receipt && requested.zip(persisted).is_some_and(|((path, enabled), apps)| {
+                apps.iter().any(|a| a.selected && same_app_path(&a.path, &path)) == enabled
+            })
+        } else {
+            false
+        };
         let remote_ok = outcome
             .primary
             .as_ref()
@@ -604,7 +639,8 @@ impl State {
             (Ok(_), Job::ImportSource) if success => "Source saved.",
             (Ok(_), Job::ImportPlan) if success => "Plan metadata imported.",
             (Ok(_), Job::SelectNode) if success => "Node preference saved.",
-            (Ok(_), Job::Select) if success => "Selection saved.",
+            (Ok(_), Job::Select) if intent_confirmed => "App rule saved. Existing traffic unchanged.",
+            (Ok(_), Job::Select) => "Could not confirm the saved app rule. Refresh to check.",
             (Ok(_), Job::Refresh | Job::Quit) if success => "",
             (Ok(_), _) => "Slyne could not complete this request.",
         };
@@ -614,6 +650,8 @@ impl State {
             }
             self.log.push(self.message);
         }
+        let adding_source = job == Job::ImportSource
+            || (job == Job::Remote(ui::provider_flow::Operation::Add) && remote_ok);
         let inventory = if matches!(
             job,
             Job::Sources | Job::ImportSource | Job::ImportPlan | Job::SelectNode | Job::Remote(_)
@@ -622,13 +660,16 @@ impl State {
         } else {
             outcome.sources.as_ref().and_then(|v| v.as_ref().ok())
         };
+        let mut first_source_ready = false;
         if let Some(reply) = inventory.filter(|r| {
             r.ok && r.sources.is_some() && (!matches!(job, Job::Remote(_)) || remote_ok)
         }) {
             self.provider.caps = reply.source_capabilities;
             self.sources = reply.sources.clone();
             self.source_selection = reply.selection.clone();
-            if job == Job::ImportSource {
+            first_source_ready = adding_source
+                && reply.sources.as_ref().is_some_and(|a| a.iter().any(|s| !s.nodes.is_empty()));
+            if adding_source {
                 self.source_form = false;
                 self.source_label = rune::TextEdit::new("");
             }
@@ -644,12 +685,28 @@ impl State {
         if let Some(apps) = outcome.apps {
             match apps {
                 Ok(r) if r.ok && r.apps.is_some() => {
+                    self.running_inventory = Some(r.running_inventory.as_deref() == Some("available"));
                     self.apps = r.apps.unwrap_or_default();
-                    self.apps
-                        .sort_by_key(|a| (!a.selected, !a.running, a.name.to_lowercase()));
+                    // Changing one preference shouldn't move any row under the pointer.
+                    self.apps.sort_by_cached_key(|a| (a.name.to_lowercase(), a.path.clone()));
                 }
-                _ => self.message = "Could not refresh the application list.",
+                _ => {
+                    self.running_inventory = Some(false);
+                    for a in &mut self.apps {
+                        a.running = false;
+                    }
+                    self.message = "Could not refresh the application list.";
+                }
             }
+        }
+        if self.return_to_split_after_source && self.screen == Screen::Sources
+            && (first_source_ready || (job == Job::Import && success
+                && self.status.as_ref().is_some_and(|r| r.ok && r.subscription_configured)))
+        {
+            let receipt = self.message;
+            self.domain_tab = false;
+            self.open_screen(Screen::Rules);
+            self.message = receipt;
         }
         if job == Job::Quit {
             self.pending_quit = false;
@@ -675,6 +732,14 @@ impl State {
             self.dispatch(Job::Quit, Call::plain("listener-stop"));
         }
         QuitResponse::Defer
+    }
+}
+
+fn same_app_path(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.to_lowercase() == b.to_lowercase()
+    } else {
+        a == b
     }
 }
 
@@ -919,6 +984,7 @@ fn main() {
 
 fn preview_fixture(s: &mut State, mode: &str, running: bool, subscription: bool) {
     s.render_fixture = true;
+    s.running_inventory = Some(true);
     s.status = Some(Reply {
         ok: true,
         running,

@@ -19,7 +19,6 @@ const H2: TextStyle = TextStyle::new(16., 630.);
 const BODY: TextStyle = TextStyle::new(14., 450.);
 const EMPH: TextStyle = TextStyle::new(13., 630.);
 const SMALL: TextStyle = TextStyle::new(12., 470.);
-const RATE: TextStyle = TextStyle::new(25., 580.);
 
 #[derive(Clone, Copy)]
 pub(super) struct Tone {
@@ -115,7 +114,7 @@ pub(super) fn button(
         && enabled
         && matches!(
             key,
-            "new-source" | "source-file-add" | "source-url-submit" | "power"
+            "new-source" | "split-add-source" | "source-file-add" | "source-url-submit" | "power"
         );
     let fg = if !enabled {
         t.dim
@@ -249,10 +248,10 @@ fn navigation(s: &State, t: Tone, compact: bool) -> El {
         .fill(t.rail)
         .child(identity)
         .child(nav_item(
-            "nav-overview",
-            "Overview",
-            Icon::Overview,
-            Screen::Overview,
+            "nav-rules",
+            "Split routing",
+            Icon::Split,
+            Screen::Rules,
             s,
             t,
             compact,
@@ -271,15 +270,6 @@ fn navigation(s: &State, t: Tone, compact: bool) -> El {
             "Proxy sources",
             Icon::Sources,
             Screen::Sources,
-            s,
-            t,
-            compact,
-        ))
-        .child(nav_item(
-            "nav-rules",
-            "Rules",
-            Icon::Rules,
-            Screen::Rules,
             s,
             t,
             compact,
@@ -309,14 +299,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let w = cx.window_size().0;
     let compact = w < 820.;
     let workspace = match s.screen {
-        Screen::Overview => workspace::overview(s, t, w - if compact { 105. } else { 215. }),
         Screen::Nodes => workspace::nodes(s, t, cx.a11y_active()),
         Screen::Sources => match &s.sources {
             Some(a) => workspace::source_workspace(s, t, a, compact),
             None => legacy_sources(s, t),
         },
         Screen::Rules => rules(s, t),
-        Screen::Activity => activity(s, t),
+        Screen::Activity => activity(s, t, w - if compact { 105. } else { 215. }),
         Screen::Settings => settings(s, t),
     };
     let mut body = col()
@@ -331,7 +320,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(
             workspace
                 .key(match s.screen {
-                    Screen::Overview => "overview-page",
                     Screen::Nodes => "nodes-page",
                     Screen::Sources => "sources-page",
                     Screen::Rules => "rules-page",
@@ -566,21 +554,36 @@ fn rule_tabs(s: &State, t: Tone) -> El {
 }
 fn rules(s: &State, t: Tone) -> El {
     let mut p = page()
-        .child(copy(t, "Rules", H1, t.ink))
+        .child(copy(t, "Split routing", H1, t.ink))
         .child(rule_tabs(s, t));
     if s.domain_tab {
         return p.child(browser_rules::view(s, t));
     }
-    p=p.child(copy(t,"Application choices are saved; this build does not capture traffic for those processes.",SMALL,t.muted).wrap());
-    let selected = s.filter == AppFilter::Selected;
-    let q = s.search.text.trim().to_lowercase();
+    let checked = s.filter == AppFilter::Selected;
     p = p
+        .child(workspace::local_proxy(s, t))
         .child(
-            row()
-                .w_full()
-                .gap(8.)
-                .center_y()
-                .child(glyph(Icon::Search, 18., t.muted))
+            row().w_full().gap(8.).center_y()
+                .child(button(
+                    "filter-running", "Running", None, t, true, !checked,
+                    |s, _| { s.filter = AppFilter::Running; },
+                ))
+                .child(button(
+                    "filter-selected", "Saved rules", None, t, true, checked,
+                    |s, _| { s.filter = AppFilter::Selected; },
+                ))
+                .child(el().grow(1.))
+                .child(button(
+                    "refresh-apps", "Refresh", Some(Icon::Sync), t, s.ready(), false,
+                    |s, _| s.refresh(),
+                ))
+                .child(button(
+                    "add-app", "Add app", Some(Icon::Plus), t, s.ready(), false, choose_app,
+                )),
+        )
+        .child(
+            row().w_full().gap(8.).center_y()
+                .child(glyph(Icon::Search, 17., t.muted))
                 .child(
                     text_input(&s.search, t.font(BODY))
                         .key("app-search")
@@ -588,66 +591,43 @@ fn rules(s: &State, t: Tone) -> El {
                         .color(t.ink)
                         .placeholder(t.lang.text("Search applications"), t.muted)
                         .on_edit(|s: &mut State| &mut s.search)
-                        .grow(1.)
-                        .min_w(0.)
-                        .h(35.)
-                        .px(8.)
-                        .radius(7.)
-                        .border(1., t.edge)
-                        .fill(t.layer),
-                )
-                .child(button(
-                    "add-app",
-                    "Add app",
-                    Some(Icon::Plus),
-                    t,
-                    s.ready(),
-                    true,
-                    choose_app,
-                )),
+                        .grow(1.).min_w(0.).h(34.).px(8.).radius(5.)
+                        .border(1., t.edge).fill(t.base),
+                ),
         )
         .child(
-            row()
-                .w_full()
-                .gap(8.)
-                .child(button(
-                    "filter-selected",
-                    "Selected",
-                    None,
-                    t,
-                    true,
-                    selected,
-                    |s, _| s.filter = AppFilter::Selected,
-                ))
-                .child(button(
-                    "filter-running",
-                    "Running",
-                    None,
-                    t,
-                    true,
-                    !selected,
-                    |s, _| {
-                        s.filter = AppFilter::Running;
-                        if s.ready() && !s.render_fixture {
-                            s.refresh()
-                        }
-                    },
-                )),
+            row().w_full().gap(14.).center_y()
+                .child(copy(t, "Application", SMALL, t.muted).grow(1.))
+                .child(copy(t, "Saved intent only", SMALL, t.muted)),
         )
         .child(line(t));
-    let mut list = col().w_full().gap(3.).key("application-list");
+    let q = s.search.text.trim().to_lowercase();
+    let mut list = col().w_full().gap(4.).key("application-list");
     let mut n = 0;
     for a in s.apps.iter().filter(|a| {
-        (if selected { a.selected } else { a.running })
+        (if checked { a.selected } else { a.running })
             && (q.is_empty()
                 || app_name(a).to_lowercase().contains(&q)
-                || a.name.to_lowercase().contains(&q))
+                || a.path.to_lowercase().contains(&q))
     }) {
+        if n == 72 {
+            list = list.child(copy(t, "Search to narrow the application list.", SMALL, t.muted));
+            break;
+        }
         list = list.child(app_row(s, t, a));
         n += 1;
     }
     if n == 0 {
-        list = list.child(copy(t, "No matching applications.", SMALL, t.muted));
+        let empty = if checked {
+            "No saved app rules."
+        } else if s.running_inventory == Some(false) {
+            "Running apps could not be verified. You can still add an app."
+        } else if s.running_inventory.is_none() {
+            "Reading running apps…"
+        } else {
+            "No matching applications."
+        };
+        list = list.child(copy(t, empty, BODY, t.muted).wrap());
     }
     p.child(list)
 }
@@ -695,53 +675,50 @@ fn app_icon(name: &str) -> Icon {
 }
 fn app_row(s: &State, t: Tone, a: &Application) -> El {
     let name = app_name(a);
-    let path = a.path.clone();
-    let selected = a.selected;
-    let mut hash = DefaultHasher::new();
-    path.hash(&mut hash);
-    let item = row()
-        .key(format!("app-{:016x}", hash.finish()))
-        .role("checkbox")
-        .label(name.clone())
-        .checked(selected)
-        .focusable(s.ready())
-        .disabled(!s.ready())
-        .focus_ring(2., 0., t.accent)
-        .w_full()
-        .h(42.)
-        .px(5.)
-        .gap(10.)
-        .center_y()
-        .radius(7.)
-        .child(icon_tile(app_icon(&name), 30., t, false))
-        .child(txt(t, name, EMPH, t.ink).min_w(0.).grow(1.).truncate_fade())
-        .child(copy(
-            t,
-            if a.running { "Running" } else { "Not running" },
-            SMALL,
-            t.muted,
-        ))
-        .child(
-            row()
-                .size(22., 22.)
-                .center()
-                .radius(5.)
-                .border(1., t.edge)
-                .fill(if selected { t.select } else { t.base })
-                .child(if selected {
-                    glyph(Icon::Check, 13., t.accent)
-                } else {
-                    el()
-                }),
-        );
-    if s.ready() {
-        item.hover(t.hover)
-            .on_press(move |s: &mut State| s.select(&path, !selected))
+    let parent = std::path::Path::new(&a.path)
+        .parent().and_then(|p| p.file_name()).and_then(|p| p.to_str());
+    let run_state = if a.running {
+        "Running"
+    } else if s.running_inventory == Some(true) {
+        "Not seen running"
     } else {
-        item
-    }
+        "Running state unknown"
+    };
+    let detail = match parent {
+        Some(p) => format!("{} · {p}", t.lang.text(run_state)),
+        None => t.lang.text(run_state).to_owned(),
+    };
+    let mut hash = DefaultHasher::new();
+    a.path.hash(&mut hash);
+    let hash = hash.finish();
+    let choice = |enabled: bool| {
+        let path = a.path.clone();
+        let chosen = a.selected == enabled;
+        let label = if enabled { "Proxy" } else { "Unmanaged" };
+        button(
+            &format!("app-intent-{}-{hash:016x}", if enabled { "proxy" } else { "unmanaged" }),
+            label, None, t, s.ready(), chosen, move |s, _| {
+                if s.apps.iter().any(|a| crate::same_app_path(&a.path, &path) && a.selected != enabled) {
+                    s.select(&path, enabled);
+                }
+            },
+        )
+        .checked(chosen)
+        .label(format!("{} · {}", name, t.lang.text(label)))
+    };
+    row()
+        .key(format!("app-{hash:016x}"))
+        .w_full().min_h(52.).px(3.).gap(10.).center_y()
+        .child(icon_tile(app_icon(&name), 33., t, false))
+        .child(
+            col().grow(1.).min_w(0.).gap(3.).help(a.path.clone())
+                .child(txt(t, name.clone(), EMPH, t.ink).truncate_fade())
+                .child(txt(t, detail, SMALL, t.muted).truncate_fade()),
+        )
+        .child(row().gap(3.).child(choice(false)).child(choice(true)))
 }
-fn activity(s: &State, t: Tone) -> El {
+
+fn activity(s: &State, t: Tone, width: f32) -> El {
     let top = page()
         .child(copy(t, "Connections & logs", H1, t.ink))
         .child(
@@ -846,6 +823,11 @@ fn activity(s: &State, t: Tone) -> El {
     } else {
         let Some(traffic) = &s.traffic else {
             return top;
+        };
+        let top = if let Some(rates) = workspace::connection_rates(s, t, width) {
+            top.child(rates)
+        } else {
+            top
         };
         let column = |label: &str| copy(t, label, SMALL, t.muted).grow(1.).min_w(0.);
         let mut table = col()
@@ -970,12 +952,37 @@ mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
 
+    #[test]
+    fn first_split_controls_fit_and_routes_remain_accessible_at_small_and_normal_sizes() {
+        for (width, height, dark, scale) in [(675., 480., true, 1.5), (1024., 680., false, 1.)] {
+            let mut state = State::default();
+            assert!(state.screen == Screen::Rules);
+            crate::preview_fixture(&mut state, "unavailable", false, false);
+            state.sources = Some(vec![]);
+            let mut rt = rune::Runtime::new(state, view, (width, height), rune::Env::new(dark, scale));
+            rt.set_languages(["zh-CN"]);
+            rt.frame(0.);
+            assert!(rt.find("nav-overview").is_none());
+            assert!(rt.find("traffic-history").is_none());
+            for key in ["split-add-source", "rules-domains", "nav-activity", "nav-settings"] {
+                let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+                assert!(x > 0. && x < width && y > 0. && y < height, "{key} goes outside the window");
+            }
+            rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() });
+            rt.frame(1. / 60.);
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("nav-rules") && e.focused));
+            rt.click("split-add-source");
+            assert!(rt.state.screen == Screen::Sources && rt.state.return_to_split_after_source);
+            rt.click("cancel-source");
+            assert!(rt.state.screen == Screen::Rules && !rt.state.return_to_split_after_source);
+        }
+    }
+
     // Use actual input and the first draw, not Runtime::click or settle after a switch:
     // that would hide a short-lived outgoing tree.
     #[test]
     fn routes_replace_visible_content_in_one_frame() {
         let pages = [
-            (Screen::Overview, "nav-overview", "overview-page"),
             (Screen::Nodes, "nav-nodes", "nodes-page"),
             (Screen::Sources, "nav-sources", "sources-page"),
             (Screen::Rules, "nav-rules", "rules-page"),
@@ -1126,7 +1133,7 @@ mod tests {
         // search it row by row or get stuck at a group stop.
         rt.update(|s, _| s.busy = true);
         rt.frame(0.);
-        assert_eq!(next_tab(&mut rt, false).as_deref(), Some("nav-overview"));
+        assert_eq!(next_tab(&mut rt, false).as_deref(), Some("nav-rules"));
     }
 
     #[cfg(target_os = "windows")]
