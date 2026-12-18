@@ -3,6 +3,16 @@
            Version="$(var.Version)" UpgradeCode="c68b50af-07d5-4cc9-938f-372def61e483"
            Scope="perUser">
     <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of Slyne Preview is already installed." />
+    <!-- A rebuilt MSI can have a different ProductCode at the same three-part version.
+         Detect it in this per-user Preview family without scheduling removal. -->
+    <Upgrade Id="c68b50af-07d5-4cc9-938f-372def61e483">
+      <UpgradeVersion Minimum="$(var.Version)" Maximum="$(var.Version)"
+                      IncludeMinimum="yes" IncludeMaximum="yes"
+                      OnlyDetect="yes" Property="SLYNE_SAME_PREVIEW_VERSION" />
+    </Upgrade>
+    <!-- Installed applies to this ProductCode, so repair and uninstall still work. -->
+    <Launch Condition="Installed OR NOT SLYNE_SAME_PREVIEW_VERSION"
+            Message="This version of Slyne Preview is already installed. Use a newer installer to upgrade." />
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="RelayMark.ico" SourceFile="$(var.Icon)" />
     <Property Id="ARPPRODUCTICON" Value="RelayMark.ico" />

@@ -19,6 +19,8 @@ import uuid
 
 FAMILY = "c68b50af-07d5-4cc9-938f-372def61e483"
 STABLE_FAMILY = "baa7ba5b-8e28-4f8b-89e4-cc9293212f0f"
+SAME_VERSION_PROPERTY = "SLYNE_SAME_PREVIEW_VERSION"
+SAME_VERSION_CONDITION = "Installed OR NOT " + SAME_VERSION_PROPERTY
 SYSTEM32 = Path(os.environ["SystemRoot"]) / "System32"
 MSI = c.WinDLL(str(SYSTEM32 / "msi.dll"))
 U = w.UINT
@@ -157,7 +159,36 @@ def matches(row, ver):
     )
 
 
-def inspect(path, dest, expected_version, expected_sha, expected_payloads):
+def same_version_gate(db, properties, upgrades, conditions, execute_sequence, template_version):
+    """Verify the MSI itself blocks a different ProductCode at equal version."""
+    exact = [row for row in upgrades if row["ActionProperty"] == SAME_VERSION_PROPERTY]
+    assert len(exact) == 1, "missing or repeated same-version detection"
+    same = exact[0]
+    assert family(same["UpgradeCode"]) == FAMILY
+    assert same["VersionMin"] == same["VersionMax"] == template_version
+    bits = int(same["Attributes"])
+    # OnlyDetect + inclusive minimum + inclusive maximum. No language or removal filter.
+    assert bits & (2 | 256 | 512) == (2 | 256 | 512)
+    assert not same["Remove"] and not same["Language"]
+    assert SAME_VERSION_PROPERTY in properties["SecureCustomProperties"].split(";")
+    equal = version(template_version)
+    assert [row["ActionProperty"] for row in upgrades if matches(row, equal)] == [SAME_VERSION_PROPERTY]
+    assert SAME_VERSION_CONDITION in conditions, "missing same-version launch condition"
+    assert (
+        execute_sequence["FindRelatedProducts"] < execute_sequence["LaunchConditions"]
+        < execute_sequence["InstallInitialize"]
+    ), "silent/execute installs must detect the collision before modifying anything"
+    ui_sequence = {
+        row["Action"]: int(row["Sequence"])
+        for row in table(db, "InstallUISequence", "Action Sequence")
+    }
+    if "LaunchConditions" in ui_sequence:
+        assert ui_sequence["FindRelatedProducts"] < ui_sequence["LaunchConditions"]
+    return True
+
+
+def inspect(path, dest, expected_version, expected_sha, expected_payloads,
+            *, require_same_version_gate=False):
     assert path.name == f"relay-rs-{expected_version}-windows-x64-desktop-preview.msi"
     assert sha(path) == expected_sha
     db = U()
@@ -206,9 +237,15 @@ def inspect(path, dest, expected_version, expected_sha, expected_payloads):
             < order["InstallFiles"] < order["InstallFinalize"]
         )
         assert not ("DisableRollback" in sequence)
-        upgrades = table(db, "Upgrade", "UpgradeCode VersionMin VersionMax Attributes Remove ActionProperty")
+        upgrades = table(db, "Upgrade", "UpgradeCode VersionMin VersionMax Attributes Language Remove ActionProperty")
         assert {family(r["UpgradeCode"]) for r in upgrades} == {FAMILY}
-        assert any("WIX_DOWNGRADE_DETECTED" in r["Condition"] for r in table(db, "LaunchCondition", "Condition"))
+        conditions = {r["Condition"] for r in table(db, "LaunchCondition", "Condition")}
+        assert any("WIX_DOWNGRADE_DETECTED" in condition for condition in conditions)
+        checked_equal_version_gate = False
+        if require_same_version_gate:
+            checked_equal_version_gate = same_version_gate(
+                db, p, upgrades, conditions, sequence, expected_version,
+            )
         rows = table(db, "File", "File FileName FileSize")
         assert {r["File"] for r in rows} == {"RelayExe", "DesktopExe"}
         media = table(db, "Media", "Cabinet")
@@ -247,6 +284,7 @@ def inspect(path, dest, expected_version, expected_sha, expected_payloads):
         "product_code": family(p["ProductCode"]), "package_code": package_code,
         "sequence": order, "template": platform, "upgrade_code": FAMILY, "payload": payload,
         "desktop_executable_icon_count": icon_count,
+        "same_version_different_product_code_gate_checked": checked_equal_version_gate,
     }, components, upgrades, cli
 
 
@@ -270,6 +308,7 @@ def walk(args, dest):
     new, ci_new, u_new, new_cli = inspect(
         args.new_msi, new_dir, args.new_version, args.new_sha,
         {"relay-rs.exe": args.new_cli_sha, "relay-rs-desktop.exe": args.new_gui_sha},
+        require_same_version_gate=True,
     )
     assert old["product_code"] != new["product_code"]
     assert old["package_code"] != new["package_code"]
@@ -354,6 +393,7 @@ def walk(args, dest):
         "previous": old, "candidate": new, "publisher_sha256": sha(args.publisher),
         "checks": {
             "candidate_rollback_schedule_metadata": True, "per_user_same_upgrade_family": True,
+            "same_version_different_product_code_gate_checked": new["same_version_different_product_code_gate_checked"],
             "old_real_companion_staged_exact_candidate": True, "new_real_companion_equal_version_rejected": True,
             "packaged_candidate_companion_has_live_node_commands": True,
             "wrong_channel_key_and_package_tamper_rejected": True, "previous_staged_bytes_preserved": True,
