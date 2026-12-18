@@ -565,6 +565,35 @@ pub fn view(s: &State, t: Tone) -> El {
         .key("browser-limited-scope"),
     );
     if b.tools && saved {
+        if let Some(l) = s
+            .status
+            .as_ref()
+            .filter(|r| r.ok)
+            .and_then(|r| r.local_listener.as_ref())
+            .filter(|l| l.known())
+        {
+            let profile = b.draft_id.text.clone();
+            let revision = b.rev.clone().expect("saved revision");
+            out = out.child(button(
+                "browser-start-proxy",
+                "Start proxy with these rules",
+                Some(Icon::Play),
+                t,
+                ready
+                    && !pending
+                    && has_profile(s)
+                    && matches!(l.state.as_str(), "stopped" | "failed" | "owner_lost"),
+                false,
+                move |s, _| {
+                    s.dispatch(
+                        Job::LocalStart,
+                        Call::plain("listener-start")
+                            .option("--browser-profile", &profile)
+                            .option("--if-profile-revision", &revision),
+                    )
+                },
+            ));
+        }
         out = out.child(
             row()
                 .key("browser-profile-actions")

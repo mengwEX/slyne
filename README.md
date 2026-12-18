@@ -2,7 +2,7 @@
 
 面向 Windows、macOS 和 Linux 的原生分流代理桌面应用，带托盘和可供 Agent 调用的 Rust CLI。日常在「节点」切换首选出口，在「代理源」查看多个来源的节点、剩余量和到期时间，在「分流规则」配置浏览器域名。流量和日志只显示经过本监听器且确实观测到的活动。转发后端复用独立安装的 Mihomo。
 
-**当前是私有桌面候选，不是发布通知。** [主窗功能与验证](docs/desktop-workflows.md) · [候选安装包与兼容要求](docs/desktop-candidate.md) · [仓库改名与保留的安装身份](docs/repository-migration.md)
+**当前是私有桌面候选，不是发布通知。** [桌面启动与停止本地代理](docs/desktop-local-listener.md) · [主窗功能与验证](docs/desktop-workflows.md) · [候选安装包与兼容要求](docs/desktop-candidate.md) · [仓库改名与保留的安装身份](docs/repository-migration.md)
 
 ## 安装包和更新
 

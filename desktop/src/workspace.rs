@@ -779,31 +779,46 @@ fn trace(s: &State, t: Tone, width: f32) -> El {
 }
 pub(super) fn overview(s: &State, t: Tone, width: f32) -> El {
     let observed = s.telemetry_state == Some(TelemetryState::Observed);
-    let enabled = live(s) == Live::On;
-    let primary = if enabled {
-        button(
-            "power",
-            "Stop routing",
-            Some(Icon::Stop),
-            t,
-            s.ready(),
-            true,
-            |s, _| s.dispatch(Job::Stop, Call::plain("stop")),
-        )
-    } else if live(s) == Live::Off && has_profile(s) {
-        button(
-            "power",
-            "Start routing",
-            Some(Icon::Play),
-            t,
-            s.ready(),
-            true,
-            |s, _| s.dispatch(Job::Start, Call::plain("start")),
-        )
-    } else if !has_profile(s) {
-        new_source(s, t)
-    } else {
-        button(
+    let listener = s
+        .status
+        .as_ref()
+        .filter(|r| r.ok)
+        .and_then(|r| r.local_listener.as_ref())
+        .filter(|l| l.known());
+    let primary = match listener {
+        Some(l) if l.on() => {
+            let session = l.session.clone().expect("verified session");
+            button(
+                "power",
+                "Stop local proxy",
+                Some(Icon::Stop),
+                t,
+                s.ready(),
+                true,
+                move |s, _| {
+                    s.dispatch(
+                        Job::LocalStop,
+                        Call::plain("listener-stop").option("--if-session", &session),
+                    )
+                },
+            )
+        }
+        Some(l)
+            if matches!(l.state.as_str(), "stopped" | "failed" | "owner_lost")
+                && has_profile(s) =>
+        {
+            button(
+                "power",
+                "Start local proxy",
+                Some(Icon::Play),
+                t,
+                s.ready(),
+                true,
+                |s, _| s.dispatch(Job::LocalStart, Call::plain("listener-start")),
+            )
+        }
+        _ if !has_profile(s) => new_source(s, t),
+        _ => button(
             "inspect-status",
             "Check status",
             Some(Icon::Sync),
@@ -811,9 +826,25 @@ pub(super) fn overview(s: &State, t: Tone, width: f32) -> El {
             s.ready(),
             false,
             |s, _| s.refresh(),
-        )
+        ),
     };
     let mut out = page().child(header(t, "Overview", primary));
+    if let Some(l) = listener.filter(|l| l.on()) {
+        let mut address = format!("127.0.0.1:{}", l.port.unwrap_or(0));
+        if let Some(name) = &l.browser_profile {
+            address.push_str(" · ");
+            address.push_str(name);
+        }
+        out = out.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(glyph(Icon::Split, 16., t.accent))
+                .child(txt(t, address, EMPH, t.ink))
+                .child(copy(t, "Only explicitly connected apps", SMALL, t.muted)),
+        );
+    }
     if let Some(notice) = source_notice(s, t) {
         out = out.child(
             row()

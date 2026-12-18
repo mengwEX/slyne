@@ -4,6 +4,7 @@ mod config;
 mod desktop;
 mod diagnostics;
 mod live_nodes;
+mod managed_listener;
 mod profile_ops;
 mod sources;
 mod update;
@@ -107,6 +108,9 @@ fn main() {
     }
 }
 fn execute(args: Args) -> Result<()> {
+    execute_with(args, None)
+}
+fn execute_with(args: Args, mut managed: Option<&mut managed_listener::Host<'_>>) -> Result<()> {
     let config_path = args.config.unwrap_or_else(|| PathBuf::from("relay.toml"));
     if matches!(args.cmd, Cmd::Init) {
         use std::io::Write;
@@ -119,8 +123,17 @@ fn execute(args: Args) -> Result<()> {
         println!("已创建 {}。请先配置 Mihomo 和订阅。", config_path.display());
         return Ok(());
     }
-    let file = std::fs::read_to_string(&config_path)
-        .context("未读取到 relay.toml；先运行 relay-rs init")?;
+    let file = match std::fs::read_to_string(&config_path) {
+        Ok(raw) => raw,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && managed.is_some()
+                && sources::configured(&config_path)? =>
+        {
+            String::new()
+        }
+        Err(e) => return Err(e).context("未读取到 relay.toml；先运行 relay-rs init"),
+    };
     let mut settings: Settings = toml::from_str(&file)
         .map_err(|_| anyhow::anyhow!("relay.toml 无法解析，请检查键名、引号和数组"))?;
     if let Cmd::Browser { action } = &args.cmd {
@@ -208,8 +221,18 @@ fn execute(args: Args) -> Result<()> {
         }
     };
     let len = nodes.len();
-    let profile = profile.as_deref().map(|name| settings.browser_profiles.get(name)
-        .context("unknown browser profile")).transpose()?;
+    let profile = profile
+        .as_deref()
+        .map(|name| {
+            settings
+                .browser_profiles
+                .get(name)
+                .context("unknown browser profile")
+        })
+        .transpose()?;
+    if let Some(h) = managed.as_mut() {
+        h.accept_profile(profile)?;
+    }
     let mut yaml = match profile {
         Some(profile) => config::generate_for_browser(&settings, nodes, tun, Some(profile))?,
         None => config::generate(&settings, nodes, tun)?,
@@ -225,16 +248,36 @@ fn execute(args: Args) -> Result<()> {
     let mut core = Command::new(&settings.core);
     core.arg("-d").arg(dir.path()).arg("-f").arg(&cfg);
     let mut validator = Command::new(&settings.core);
-    let status = validator
+    validator
         .arg("-d")
         .arg(dir.path())
         .arg("-f")
         .arg(&cfg)
         .arg("-t")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
+        .stderr(Stdio::null());
+    if managed.is_some() {
+        managed_listener::bind_child(&mut core)?;
+        managed_listener::bind_child(&mut validator)?;
+    }
+    let mut validator_child = validator
+        .spawn()
         .context("无法运行 Mihomo；请在 relay.toml 配置可信的 core 路径")?;
+    let since = Instant::now();
+    let status = loop {
+        if let Some(s) = validator_child.try_wait()? {
+            break s;
+        }
+        if managed
+            .as_ref()
+            .is_some_and(|h| h.cancelled() || since.elapsed() > Duration::from_secs(12))
+        {
+            let _ = validator_child.kill();
+            let _ = validator_child.wait();
+            anyhow::bail!("listener_validation_aborted");
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
     ensure!(
         status.success(),
         "Mihomo 拒绝生成的配置。检查内核版本、节点协议和可选地域规则数据；为保护节点凭据，未打印内核日志。"
@@ -256,18 +299,28 @@ fn execute(args: Args) -> Result<()> {
     }
     let stopping = Arc::new(AtomicBool::new(false));
     let signal = stopping.clone();
-    ctrlc::set_handler(move || signal.store(true, Ordering::SeqCst))?;
+    // CREATE_NO_WINDOW hosts have no console control handler; their authenticated
+    // per-session stop marker and owned child handle provide shutdown instead.
+    if managed.is_none() || cfg!(unix) {
+        ctrlc::set_handler(move || signal.store(true, Ordering::SeqCst))?;
+    }
     // Engine logs can include raw browser destinations, node endpoints and local
     // paths even on a normal upstream refusal. Never forward them by default.
     // Explicit desktop diagnostics expose only redacted, scoped observations.
     core.stdout(Stdio::null()).stderr(Stdio::null());
+    if managed.as_ref().is_some_and(|h| h.cancelled()) {
+        anyhow::bail!("listener_cancelled")
+    }
     let mut child = core.spawn().context("无法启动 Mihomo")?;
     let start = Instant::now();
     while TcpStream::connect_timeout(&socket.into(), Duration::from_millis(100)).is_err() {
         if child.try_wait()?.is_some() {
             anyhow::bail!("Mihomo 启动后退出");
         }
-        if start.elapsed() > Duration::from_secs(15) || stopping.load(Ordering::SeqCst) {
+        if start.elapsed() > Duration::from_secs(15)
+            || stopping.load(Ordering::SeqCst)
+            || managed.as_ref().is_some_and(|h| h.cancelled())
+        {
             let _ = child.kill();
             let _ = child.wait();
             anyhow::bail!("监听未能启动");
@@ -275,7 +328,13 @@ fn execute(args: Args) -> Result<()> {
         thread::sleep(Duration::from_millis(80));
     }
     if let Some(session) = &diagnostics {
-        if let Err(err) = session.publish_when_ready() {
+        if let Err(err) = session
+            .publish_when_ready()
+            .and_then(|()| match managed.as_mut() {
+                Some(h) => h.ready(settings.port, session.id()),
+                None => Ok(()),
+            })
+        {
             let _ = child.kill();
             let _ = child.wait();
             return Err(err);
@@ -283,7 +342,18 @@ fn execute(args: Args) -> Result<()> {
     }
     println!("代理监听 http://{socket}；Ctrl+C 停止。");
     let mut stop_at = None;
+    let mut next_control = Instant::now();
     loop {
+        if managed.is_some() && Instant::now() >= next_control {
+            next_control = Instant::now() + Duration::from_millis(350);
+            if stopping.load(Ordering::SeqCst) || managed.as_ref().is_some_and(|h| h.cancelled()) {
+                if child.try_wait()?.is_none() {
+                    child.kill()?;
+                }
+                let _ = child.wait()?;
+                return Ok(());
+            }
+        }
         if let Some(state) = child.try_wait()? {
             ensure!(
                 state.success() || stopping.load(Ordering::SeqCst),

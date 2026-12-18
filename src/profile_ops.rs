@@ -124,7 +124,7 @@ fn validate_id(id: &str) -> Result<()> {
     );
     Ok(())
 }
-fn revision(p: &Profile) -> Result<String> {
+pub(crate) fn revision(p: &Profile) -> Result<String> {
     let bytes =
         serde_json::to_vec(p).map_err(|_| anyhow::anyhow!("invalid_browser_profile_rules"))?;
     Ok(digest::digest(&digest::SHA256, &bytes)

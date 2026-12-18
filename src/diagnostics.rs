@@ -101,7 +101,16 @@ fn read_state(profile: &Path) -> Result<Option<State>> {
     Ok(Some(out))
 }
 impl Session {
-    pub fn prepare(profile: &Path, yaml: &mut String, observe: bool, live: Option<Roster>) -> Result<Self> {
+    pub fn id(&self) -> String {
+        session_id(&self.endpoint)
+    }
+
+    pub fn prepare(
+        profile: &Path,
+        yaml: &mut String,
+        observe: bool,
+        live: Option<Roster>,
+    ) -> Result<Self> {
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -424,4 +433,27 @@ pub fn sample(profile: &Path, logs: bool) -> Value {
     } else {
         result
     }
+}
+
+/// Short authenticated proof of the exact managed controller, not an open-port test.
+pub fn verify_listener(profile: &Path, id: &str, port: u16) -> bool {
+    (|| -> Result<bool> {
+        let Some(ep) = read_state(profile)?.and_then(|s| s.endpoint) else {
+            return Ok(false);
+        };
+        if session_id(&ep) != id {
+            return Ok(false);
+        }
+        let c = client(&ep, Duration::from_millis(450))?;
+        let mut b = Vec::new();
+        get(&c, &ep, "/configs")?
+            .take(MAX_SNAPSHOT + 1)
+            .read_to_end(&mut b)?;
+        ensure!(b.len() as u64 <= MAX_SNAPSHOT, "invalid_listener_config");
+        let cfg: Value = serde_json::from_slice(&b)?;
+        Ok(cfg["mixed-port"].as_u64() == Some(port as u64)
+            && cfg["allow-lan"].as_bool() == Some(false)
+            && cfg["tun"]["enable"].as_bool() != Some(true))
+    })()
+    .unwrap_or(false)
 }

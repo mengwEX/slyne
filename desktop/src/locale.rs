@@ -152,8 +152,35 @@ impl Locale {
             "Save for next launch. Use now changes only new connections." => "保存用于下次启动；立即应用只影响新连接。",
             "Applied to new connections." => "已应用到新连接。",
             "Change not confirmed. Check the running exit." => "未确认切换结果，请核对当前出口。",
-            "Running selection changed. Review it before trying again." => "运行中的出口已变动，请确认后重试。",
-            "This node changed. Reopen the local listener to load it." => "节点已变动，重开本地监听后再加载。",
+            "Running selection changed. Review it before trying again." => {
+                "运行中的出口已变动，请确认后重试。"
+            }
+            "This node changed. Reopen the local listener to load it." => {
+                "节点已变动，重开本地监听后再加载。"
+            }
+            "Start local proxy" => "启动本地代理",
+            "Stop local proxy" => "停止本地代理",
+            "Stop local proxy and quit" => "停止本地代理并退出",
+            "Start proxy with these rules" => "用这组规则启动代理",
+            "Only explicitly connected apps" => "仅代理手动接入的应用",
+            "Local proxy started." => "本地代理已启动。",
+            "Local proxy stopped." => "本地代理已停止。",
+            "The saved browser rules changed. Read the profile again." => {
+                "浏览器规则已变更，请重新读取。"
+            }
+            "That local port is already in use." => "本地端口已被占用。",
+            "Mihomo was not found. Check the core path in your settings file." => {
+                "未找到 Mihomo，请检查配置文件中的内核路径。"
+            }
+            "Choose a usable exit before starting the local proxy." => {
+                "请先选择可用节点，再启动本地代理。"
+            }
+            "The local session changed. Check its status before stopping." => {
+                "本地代理已换为新会话，请刷新后再停止。"
+            }
+            "The local proxy change was not confirmed. Check its status." => {
+                "未能确认本地代理状态，请重新检查。"
+            }
             "App capture unavailable" => "未接管应用",
             "App routing on" => "应用分流已开启",
             "App routing off" => "应用分流已关闭",

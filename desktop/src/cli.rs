@@ -38,8 +38,37 @@ pub struct NodeSelection {
     pub state: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct LocalListener {
+    pub scope: String,
+    pub state: String,
+    pub running: bool,
+    pub app_capture: bool,
+    pub tun: bool,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub session: Option<String>,
+    pub browser_profile: Option<String>,
+}
+impl LocalListener {
+    pub fn known(&self) -> bool {
+        self.scope == "managed_loopback" && !self.app_capture && !self.tun
+    }
+    pub fn on(&self) -> bool {
+        self.known()
+            && self.state == "running"
+            && self.running
+            && self.host.as_deref() == Some("127.0.0.1")
+            && self.port.is_some_and(|p| p > 0)
+            && self
+                .session
+                .as_deref()
+                .is_some_and(|s| s.len() == 32 && s.bytes().all(|v| v.is_ascii_hexdigit()))
+    }
+}
 #[derive(Default, Debug, Deserialize)]
 pub struct Reply {
+    pub local_listener: Option<LocalListener>,
     #[serde(flatten)]
     pub updater_wire: crate::updates_panel::Wire,
     #[serde(flatten)]
@@ -84,16 +113,26 @@ pub struct Cli {
 
 pub struct Call {
     pub verb: &'static str,
+    pub args: Vec<String>,
     pub body: Option<Zeroizing<Vec<u8>>>,
 }
 impl Call {
     pub fn plain(verb: &'static str) -> Self {
-        Self { verb, body: None }
+        Self {
+            verb,
+            body: None,
+            args: vec![],
+        }
+    }
+    pub fn option(mut self, key: &'static str, value: &str) -> Self {
+        self.args.extend([key.into(), value.to_string()]);
+        self
     }
     pub fn json(verb: &'static str, body: impl serde::Serialize) -> Result<Self, &'static str> {
         let body = serde_json::to_vec(&body).map_err(|_| "Could not encode the request.")?;
         Ok(Self {
             verb,
+            args: vec![],
             body: Some(Zeroizing::new(body)),
         })
     }
@@ -148,6 +187,7 @@ impl Cli {
         }
         command
             .args(["desktop", call.verb])
+            .args(&call.args)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .stdin(if call.body.is_some() {

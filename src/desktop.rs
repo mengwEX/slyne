@@ -15,6 +15,27 @@ const MAX_INPUT: u64 = 16 * 1024;
 #[derive(Subcommand)]
 pub enum Action {
     Status,
+    /// Manage only traffic explicitly sent to a local listener. Never starts application capture.
+    ListenerStart {
+        #[arg(long)]
+        browser_profile: Option<String>,
+        #[arg(long, requires = "browser_profile")]
+        if_profile_revision: Option<String>,
+    },
+    ListenerStatus,
+    /// Stop only the managed session. A supplied session protects against stale clicks.
+    ListenerStop {
+        #[arg(long)]
+        if_session: Option<String>,
+    },
+    #[command(hide = true)]
+    ListenerHost {
+        session: String,
+        #[arg(long)]
+        browser_profile: Option<String>,
+        #[arg(long, requires = "browser_profile")]
+        if_profile_revision: Option<String>,
+    },
     Start,
     /// Check explicitly configured signed preview update metadata; never install.
     UpdateCheck,
@@ -174,6 +195,7 @@ fn status(path: &Path) -> Result<Value> {
     let settings = read_settings(path)?;
     Ok(
         json!({"schema":1,"ok":true,"running":false,"mode":"unavailable",
+        "local_listener":crate::managed_listener::snapshot(path),
         "subscription_configured": crate::sources::configured(path)? || settings.contains_key("subscription_file")
             || settings.get("manual").and_then(toml::Value::as_array).is_some_and(|a| !a.is_empty())}),
     )
@@ -187,6 +209,23 @@ fn run(action: Action, path: &Path) -> Result<Value> {
             crate::update::execute(path, Some(&input.path))
         }
         Action::Status | Action::Stop => status(path),
+        Action::ListenerStatus => Ok(crate::managed_listener::status(path)),
+        Action::ListenerStart {
+            browser_profile,
+            if_profile_revision,
+        } => crate::managed_listener::start(
+            &std::path::absolute(path)?,
+            browser_profile,
+            if_profile_revision,
+        ),
+        Action::ListenerStop { if_session } => {
+            crate::managed_listener::stop(&std::path::absolute(path)?, if_session.as_deref())
+        }
+        Action::ListenerHost {
+            session,
+            browser_profile,
+            if_profile_revision,
+        } => crate::managed_listener::serve(path, session, browser_profile, if_profile_revision),
         Action::Start => anyhow::bail!("按应用分流后端未就绪，没有改动系统网络"),
         Action::Apps => {
             let settings = read_settings(path)?;
@@ -228,7 +267,11 @@ fn run(action: Action, path: &Path) -> Result<Value> {
         Action::NodeSelect => crate::sources::select(path, read_input()?),
         Action::NodeStatus => Ok(crate::diagnostics::node_status(path)),
         Action::NodeApply => crate::diagnostics::apply_node(path, read_input()?),
-        Action::Diagnostics => Ok(crate::diagnostics::sample(path, false)),
+        Action::Diagnostics => {
+            let mut result = crate::diagnostics::sample(path, false);
+            result["local_listener"] = crate::managed_listener::snapshot(path);
+            Ok(result)
+        }
         Action::DiagnosticLogs => Ok(crate::diagnostics::sample(path, true)),
         Action::Import => {
             let input: Subscription = read_input()?;

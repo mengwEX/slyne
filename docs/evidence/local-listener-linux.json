@@ -1,0 +1,60 @@
+{
+  "source_parent": "92fa2caec52f3a4df3363b010e74114d8b3b08c0",
+  "platform": "Cloud Linux x86_64; isolated PID, mount and network namespaces; loopback only",
+  "engine": "Mihomo Meta v1.19.35 linux amd64",
+  "tested_engine_sha256": "ca4825ba317d5c3bdc0822e64216c0f103fa58e4d80e1b2ee38f4e6f073526d4",
+  "native_window": {
+    "visible_native_window": true,
+    "width": 1024,
+    "height": 680,
+    "input": "XTEST mouse in dedicated authenticated Xvfb",
+    "real_data_then_stopped": true,
+    "machine_wide_capture": false
+  },
+  "observed": {
+    "listener_state": "running",
+    "app_running": false,
+    "app_mode": "unavailable",
+    "local_host": "127.0.0.1",
+    "local_port": 37109,
+    "browser_profile": null,
+    "real_connections": [
+      {
+        "download_bytes": 25,
+        "route": "upstream",
+        "rule": "domain_suffix",
+        "upload_bytes": 16
+      },
+      {
+        "download_bytes": 23,
+        "route": "direct",
+        "rule": "default",
+        "upload_bytes": 16
+      }
+    ],
+    "totals": {
+      "download_bytes": 48,
+      "upload_bytes": 32
+    },
+    "explicit_payload_results": [
+      "UPSTREAM",
+      "DIRECT",
+      "DIRECT (separate socket)"
+    ]
+  },
+  "headless_real_controls": [
+    "Overview start/stop",
+    "Run a saved browser policy from Rules → Domains"
+  ],
+  "negative_checks": [
+    "stale stop does not stop replacement",
+    "stale browser policy revision rejected",
+    "foreign listener prevents start and survives stop",
+    "listener closes after stop"
+  ],
+  "not_verified": [
+    "Windows/macOS packages or live UI with this change",
+    "transparent already-running process capture",
+    "game latency"
+  ]
+}

@@ -140,8 +140,8 @@ enum Job {
     ImportPlan,
     SelectNode,
     Select,
-    Start,
-    Stop,
+    LocalStart,
+    LocalStop,
     Quit,
 }
 struct Completion {
@@ -246,6 +246,17 @@ impl State {
                     .as_ref()
                     .map(telemetry::state)
                     .unwrap_or(telemetry::State::Unavailable);
+                // The CLI can stop or restart this same listener while the window is open.
+                // A stale or unverified observation must not leave a green stop button.
+                let mut result = result;
+                if !s.busy && panel == telemetry::Panel::Traffic {
+                    if let Some(status) = s.status.as_mut() {
+                        status.local_listener = result
+                            .as_mut()
+                            .and_then(|r| r.local_listener.take())
+                            .filter(|l| l.known());
+                    }
+                }
                 s.telemetry_state = Some(state);
                 if state == telemetry::State::Observed {
                     match panel {
@@ -462,7 +473,7 @@ impl State {
             app.update(move |s, _| {
                 s.busy = false;
                 if s.pending_quit {
-                    s.dispatch(Job::Quit, Call::plain("stop"));
+                    s.dispatch(Job::Quit, Call::plain("listener-stop"));
                 } else if s.foreground && s.screen == Screen::Nodes {
                     s.live_selection = reply.status;
                     s.live_note = reply.note;
@@ -556,11 +567,33 @@ impl State {
                 .browser
                 .finish(op, outcome.primary.as_ref().map_err(|e| *e)),
             (Err(error), _) => error,
-            (Ok(r), Job::Start) if r.mode == "unavailable" => {
-                "App routing is unavailable on this installation."
+            (Ok(r), Job::LocalStart)
+                if success && r.local_listener.as_ref().is_some_and(|l| l.on()) =>
+            {
+                "Local proxy started."
             }
-            (Ok(_), Job::Start) if success => "App routing was requested.",
-            (Ok(_), Job::Stop) if success => "App routing stopped.",
+            (Ok(r), Job::LocalStop)
+                if success
+                    && r.local_listener
+                        .as_ref()
+                        .is_some_and(|l| l.known() && !l.running && l.state == "stopped") =>
+            {
+                "Local proxy stopped."
+            }
+            (Ok(r), Job::LocalStart | Job::LocalStop) => match r.browser_wire.error.as_deref() {
+                Some("browser_profile_changed") => {
+                    "The saved browser rules changed. Read the profile again."
+                }
+                Some("port_busy") => "That local port is already in use.",
+                Some("engine_unavailable") => {
+                    "Mihomo was not found. Check the core path in your settings file."
+                }
+                Some("source_not_ready") => "Choose a usable exit before starting the local proxy.",
+                Some("listener_session_changed") => {
+                    "The local session changed. Check its status before stopping."
+                }
+                _ => "The local proxy change was not confirmed. Check its status.",
+            },
             (Ok(_), Job::Import) if success => "Subscription imported.",
             (Ok(_), Job::Sources) if success => "",
             (Ok(_), Job::ImportSource) if success => "Source saved.",
@@ -622,7 +655,7 @@ impl State {
                 app.open();
             }
         } else if self.pending_quit {
-            self.dispatch(Job::Quit, Call::plain("stop"));
+            self.dispatch(Job::Quit, Call::plain("listener-stop"));
         } else if self.live_check_queued {
             self.refresh_running_exit();
         }
@@ -634,7 +667,7 @@ impl State {
         }
         self.pending_quit = true;
         if !self.busy {
-            self.dispatch(Job::Quit, Call::plain("stop"));
+            self.dispatch(Job::Quit, Call::plain("listener-stop"));
         }
         QuitResponse::Defer
     }
@@ -818,7 +851,7 @@ fn main() {
             .menu(vec![
                 TrayItem::action("open", lang.text("Open Slyne")),
                 TrayItem::Separator,
-                TrayItem::action("quit", lang.text("Stop routing and quit")),
+                TrayItem::action("quit", lang.text("Stop local proxy and quit")),
             ]),
         move |event| match event {
             TrayEvent::Activate { token } => {
