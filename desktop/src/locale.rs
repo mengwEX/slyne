@@ -190,6 +190,7 @@ impl Locale {
             "Copy browser config" => "复制浏览器配置",
             "For an isolated Chromium profile" => "仅供独立 Chromium 资料目录使用",
             "Browser configuration could not be verified." => "未能核实浏览器配置，未复制。",
+            "Another proxy operation is in progress. Try again shortly." => "另一个代理操作正在进行，稍后重试。",
             "Too many rules for an inline browser configuration." => "规则过多，无法安全复制为内联配置。",
             "The browser rules or listener changed. Refresh before copying." => {
                 "规则或监听已变化，刷新核实后再复制。"

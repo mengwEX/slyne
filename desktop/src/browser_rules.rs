@@ -620,6 +620,7 @@ pub(crate) fn finish_handoff(
     };
     if !typed(reply) {
         return match reply.browser_wire.error.as_deref() {
+            Some("listener_operation_busy") => "Another proxy operation is in progress. Try again shortly.",
             Some("browser_inline_config_too_large") => "Too many rules for an inline browser configuration.",
             Some("browser_listener_not_verified" | "listener_session_changed"
                 | "browser_profile_changed" | "browser_listener_profile_changed"
