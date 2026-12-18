@@ -597,8 +597,9 @@ fn rules(s: &State, t: Tone) -> El {
         )
         .child(
             row().w_full().gap(14.).center_y()
-                .child(copy(t, "Application", SMALL, t.muted).grow(1.))
-                .child(copy(t, "Saved intent only", SMALL, t.muted)),
+                .child(copy(t, "Application", SMALL, t.muted).grow(1.).min_w(0.))
+                .child(copy(t, "Saved rule", SMALL, t.muted).w(APP_RULE_WIDTH))
+                .child(copy(t, "Current route", SMALL, t.muted).w(APP_STATUS_WIDTH)),
         )
         .child(line(t));
     let q = s.search.text.trim().to_lowercase();
@@ -673,6 +674,24 @@ fn app_icon(name: &str) -> Icon {
         Icon::App
     }
 }
+const APP_RULE_WIDTH: f32 = 166.;
+const APP_STATUS_WIDTH: f32 = 124.;
+
+fn app_route_status(s: &State) -> (Icon, &'static str, &'static str) {
+    match s.status.as_ref().filter(|r| r.ok && r.schema == Some(1)) {
+        Some(r) if !r.running && matches!(r.mode.as_str(), "unavailable" | "app-routing") => (
+            Icon::NotCaptured,
+            "Not captured",
+            "Slyne has not taken over this app. Its route outside Slyne is unknown.",
+        ),
+        _ => (
+            Icon::More,
+            "Not verified",
+            "No connection has been verified for this app.",
+        ),
+    }
+}
+
 fn app_row(s: &State, t: Tone, a: &Application) -> El {
     let name = app_name(a);
     let parent = std::path::Path::new(&a.path)
@@ -691,31 +710,64 @@ fn app_row(s: &State, t: Tone, a: &Application) -> El {
     let mut hash = DefaultHasher::new();
     a.path.hash(&mut hash);
     let hash = hash.finish();
-    let choice = |enabled: bool| {
-        let path = a.path.clone();
-        let chosen = a.selected == enabled;
-        let label = if enabled { "Proxy" } else { "Unmanaged" };
+    let path = a.path.clone();
+    let rule = if a.selected {
+        let remove_label = t.lang.text("Remove proxy rule");
+        let mut remove = row()
+            .key(format!("app-rule-remove-{hash:016x}"))
+            .size(30., 32.)
+            .center()
+            .radius(5.)
+            .role("button")
+            .label(format!("{remove_label} · {name}"))
+            .help(remove_label)
+            .focusable(s.ready())
+            .disabled(!s.ready())
+            .focus_ring(2., 0., t.accent)
+            .child(glyph(Icon::Close, 14., if s.ready() { t.muted } else { t.dim }));
+        if s.ready() {
+            remove = remove.hover(t.hover).on_press(move |s: &mut State| {
+                if s.apps.iter().any(|a| crate::same_app_path(&a.path, &path) && a.selected) {
+                    s.select(&path, false);
+                }
+            });
+        }
+        row().key("configured-app-rule").center_y().gap(2.).h(35.).px(8.)
+            .radius(5.).fill(t.select)
+            .child(glyph(Icon::Split, 14., t.accent))
+            .child(copy(t, "Proxy rule", SMALL, t.ink))
+            .child(remove)
+    } else {
         button(
-            &format!("app-intent-{}-{hash:016x}", if enabled { "proxy" } else { "unmanaged" }),
-            label, None, t, s.ready(), chosen, move |s, _| {
-                if s.apps.iter().any(|a| crate::same_app_path(&a.path, &path) && a.selected != enabled) {
-                    s.select(&path, enabled);
+            &format!("app-rule-add-{hash:016x}"),
+            "Add proxy rule", Some(Icon::Plus), t, s.ready(), false, move |s, _| {
+                if s.apps.iter().any(|a| crate::same_app_path(&a.path, &path) && !a.selected) {
+                    s.select(&path, true);
                 }
             },
         )
-        .checked(chosen)
-        .label(format!("{} · {}", name, t.lang.text(label)))
+        .label(format!("{} · {name}", t.lang.text("Add proxy rule")))
     };
+    let (icon, actual, help) = app_route_status(s);
     row()
         .key(format!("app-{hash:016x}"))
-        .w_full().min_h(52.).px(3.).gap(10.).center_y()
-        .child(icon_tile(app_icon(&name), 33., t, false))
+        .w_full().min_h(52.).gap(14.).center_y()
         .child(
-            col().grow(1.).min_w(0.).gap(3.).help(a.path.clone())
-                .child(txt(t, name.clone(), EMPH, t.ink).truncate_fade())
-                .child(txt(t, detail, SMALL, t.muted).truncate_fade()),
+            row().grow(1.).min_w(0.).gap(10.).center_y()
+                .child(icon_tile(app_icon(&name), 33., t, false))
+                .child(
+                    col().grow(1.).min_w(0.).gap(3.).help(a.path.clone())
+                        .child(txt(t, name, EMPH, t.ink).truncate_fade())
+                        .child(txt(t, detail, SMALL, t.muted).truncate_fade()),
+                ),
         )
-        .child(row().gap(3.).child(choice(false)).child(choice(true)))
+        .child(row().key("saved-app-rule-cell").w(APP_RULE_WIDTH).center_y().child(rule))
+        .child(
+            row().key("app-current-route").w(APP_STATUS_WIDTH).gap(6.).center_y()
+                .help(t.lang.text(help))
+                .child(glyph(icon, 15., t.muted))
+                .child(copy(t, actual, SMALL, t.muted)),
+        )
 }
 
 fn activity(s: &State, t: Tone, width: f32) -> El {
@@ -951,6 +1003,25 @@ fn settings(s: &State, t: Tone) -> El {
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn app_route_never_inherits_a_local_listener_or_global_running_status() {
+        let mut s = State::default();
+        s.status = Some(serde_json::from_value(serde_json::json!({
+            "schema":1, "ok":true, "mode":"unavailable", "running":false,
+            "local_listener":{"scope":"managed_loopback","host":"127.0.0.1","port":17891,
+                "running":true, "state":"running", "app_capture":false, "tun":false,
+                "session":"0123456789abcdef0123456789abcdef"}
+        })).unwrap());
+        assert!(s.status.as_ref().unwrap().local_listener.as_ref().unwrap().on());
+        assert_eq!(app_route_status(&s).1, "Not captured");
+        let r = s.status.as_mut().unwrap();
+        r.mode = "app-routing".into();
+        r.running = true;
+        assert_eq!(app_route_status(&s).1, "Not verified");
+        s.status = None;
+        assert_eq!(app_route_status(&s).1, "Not verified");
+    }
 
     #[test]
     fn first_split_controls_fit_and_routes_remain_accessible_at_small_and_normal_sizes() {

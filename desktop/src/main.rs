@@ -989,6 +989,7 @@ fn preview_fixture(s: &mut State, mode: &str, running: bool, subscription: bool)
         ok: true,
         running,
         mode: mode.into(),
+        schema: Some(1),
         apps: None,
         subscription_configured: subscription,
         ..Reply::default()

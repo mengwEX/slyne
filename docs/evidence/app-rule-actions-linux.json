@@ -1,0 +1,66 @@
+{
+  "date_utc": "2026-12-18",
+  "parent": "03b6a10907ec0bca169887f72734c080eaabb7cb",
+  "inherited_commits": {
+    "work/slyne-instant-page-body": "c9148ac01ce3d6faff656ec8c7236a0cca011cba",
+    "work/slyne-windows-fonts": "d2ca99d532431b372477b032a02c1cb6f639dcce",
+    "work/slyne-node-scroll-perf": "78de9a80fabf17eceb8686262a2bf13a106640db"
+  },
+  "scope": "Source-only Linux x86_64 verification, dedicated PID and loopback network namespaces; real OS input on a private English 1024x680 X11 window",
+  "artifact_sha256": {
+    "relay-rs": "48f40bfcbd6e2fd0a32b90f4952acc4b65c905f7871b64c3989f5bcfffb11f0d",
+    "relay-rs-desktop": "d908604450337dd4c8c434c237fe0f616bf431764fcbb440b9fcc54b10df2a29"
+  },
+  "engine": "Mihomo 1.19.35",
+  "test_entry": "tests/desktop_managed_listener.py",
+  "desktop_tests_passed": 23,
+  "app_rule_actions": {
+    "native_window_input": true,
+    "real_processes_same_name_distinct_case_paths": true,
+    "first_source_file_import_returns_to_split": true,
+    "rules_saved_independently": true,
+    "exit_observed_rule_retained": true,
+    "capture": false,
+    "loopback_auto_started": false,
+    "actual_route_status_is_read_only": true,
+    "removal_and_readd_verified_in_native_window": true
+  },
+  "actual_local_observation": {
+    "app_capture_unavailable": true,
+    "process_declared_direct": false,
+    "shortcut_to_scoped_connections": true,
+    "distinct_live_listener_routes": [
+      "upstream",
+      "direct"
+    ],
+    "listener_session_unchanged_when_inspecting": true
+  },
+  "same_ip_host_fixtures": [
+    "relay-node-fixture.test",
+    "ordinary.slyne.test"
+  ],
+  "same_ip": "127.0.0.1",
+  "observation_label": "Local Slyne listener only",
+  "observation_columns": [
+    "Route",
+    "Rule",
+    "Uploaded",
+    "Downloaded"
+  ],
+  "no_app_or_pid_attribution": true,
+  "observed_native_table": [
+    "Direct / Default",
+    "Proxy / Domain suffix"
+  ],
+  "test_window_captures": {
+    "Slyne-已存规则与未接管-实窗.png": "652fe5b7fb09ae098bf8098fbf7a05173e94d57360b200e329b719381a3685d7",
+    "Slyne-本地连接代理与直连-实窗.png": "7553966dcce4eb83a5497999ec098ce4114146b00b44ad3ceae9297b21689d1f"
+  },
+  "not_validated": [
+    "native Windows or macOS UI",
+    "installation or update packaging",
+    "game performance or direct traffic outside Slyne",
+    "transparent app interception",
+    "visual acceptance by user"
+  ]
+}

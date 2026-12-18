@@ -836,12 +836,22 @@ pub(super) fn local_proxy(s: &State, t: Tone) -> El {
             s.refresh();
         })
     };
+    let mut controls = row().gap(6.).center_y();
+    if listener.is_some_and(|l| l.on()) {
+        controls = controls.child(button(
+            "split-local-connections", "Local connections", Some(Icon::Activity),
+            t, true, false, |s, _| {
+                s.log_tab = false;
+                s.open_screen(Screen::Activity);
+            },
+        ));
+    }
     row().key("split-local-proxy").w_full().gap(12.).padding(10.).center_y()
         .radius(6.).border(1., t.edge).fill(t.layer)
         .child(glyph(Icon::Cable, 18., t.muted))
         .child(col().grow(1.).min_w(0.).gap(4.)
             .child(copy(t, "Local proxy", EMPH, t.ink)).child(status))
-        .child(action)
+        .child(controls.child(action))
 }
 
 pub(super) fn connection_rates(s: &State, t: Tone, width: f32) -> Option<El> {

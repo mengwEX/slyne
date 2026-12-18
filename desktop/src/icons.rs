@@ -26,6 +26,8 @@ pub enum Icon {
     Editor,
     App,
     Check,
+    Close,
+    NotCaptured,
     Logs,
     Arrow,
     Sync,
@@ -35,6 +37,14 @@ type Seg = (f32, f32, f32, f32);
 fn shape(icon: Icon) -> &'static [Seg] {
     use Icon::*;
     match icon {
+        Close => &[(5., 5., 15., 15.), (15., 5., 5., 15.)],
+        NotCaptured => &[
+            (7., 2.8, 13., 2.8), (13., 2.8, 17.2, 7.),
+            (17.2, 7., 17.2, 13.), (17.2, 13., 13., 17.2),
+            (13., 17.2, 7., 17.2), (7., 17.2, 2.8, 13.),
+            (2.8, 13., 2.8, 7.), (2.8, 7., 7., 2.8),
+            (4.8, 4.8, 15.2, 15.2),
+        ],
         Edit => &[
             (4., 14., 12.5, 5.5),
             (12.5, 5.5, 15.5, 8.5),
@@ -299,7 +309,7 @@ pub fn glyph(icon: Icon, size: f32, color: Color) -> El {
         use Icon::*;
         [
             Edit, Trash, More, Overview, Sources, Rules, Activity, Settings, Screen, Split, Node,
-            Down, Up, Plus, Search, Play, Stop, Cable, Browser, Terminal, Editor, App, Check, Logs,
+            Down, Up, Plus, Search, Play, Stop, Cable, Browser, Terminal, Editor, App, Check, Close, NotCaptured, Logs,
             Arrow, Sync, Import,
         ]
         .into_iter()

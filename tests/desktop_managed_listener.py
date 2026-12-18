@@ -22,7 +22,7 @@ class LabDNS(socketserver.BaseRequestHandler):
   body=b''
   if allowed and kind==1:body=b'\xc0\x0c'+struct.pack('!HHIH',1,1,1,4)+socket.inet_aton(LOOP)
   sock.sendto(data[:2]+struct.pack('!HHHHH',0x8180 if allowed else 0x8183,1,int(bool(body)),0,0)+q+body,self.client_address)
-def native_session(a, root, base_env, gui, profile, running, exercise, stopped, prove, domain_points=None, visit=None):
+def native_session(a, root, base_env, gui, profile, running, exercise, stopped, prove, domain_points=None, visit=None, when_running=None):
  """Drive the production X11 window, not a snapshot scene. XTEST only targets our private X server."""
  import re, secrets
  root.mkdir(mode=0o700,exist_ok=True)
@@ -93,7 +93,10 @@ x.XSync(p,0);x.XCloseDisplay(p)"""
     click(*p);time.sleep(.45)
    start_point,stop_point=domain_points[-2:]
   else:raise AssertionError("provide coordinates measured from the same build")
-  click(*start_point); running(); exercise(); time.sleep(.65);click(*stop_point);stopped()
+  click(*start_point); running(); exercise(); time.sleep(.65)
+  if when_running:
+   when_running(click,lambda text:send('write',text),capture,wait_until)
+  click(*stop_point);stopped()
   tag='native-x11-browser-policy' if len(domain_points)==4 else 'native-x11'
   prove(tag,{'visible_native_window':True,'width':width,'height':height,'input':'XTEST mouse in dedicated authenticated Xvfb','real_data_then_stopped':True,'machine_wide_capture':False})
   print(f'PASS: {tag}, OS mouse starts and stops the real core with verified data paths.')
@@ -202,9 +205,9 @@ def main():
     note=next(e for e in nodes if e.get('text')==f'Running · {folder}')
     prefix=re.search(r'^(.*?/app-[0-9a-f]{16})/',note['path']).group(1)+'/'
     return next(e['key'] for e in nodes if e['path'].startswith(prefix)
-                and (e.get('key') or '').startswith('app-intent-'+choice))
-   studio_key=route_key(split_idle,'Studio','proxy')
-   lower_key=route_key(split_idle,'studio','proxy')
+                and (e.get('key') or '').startswith('app-rule-'+choice+'-'))
+   studio_key=route_key(split_idle,'Studio','add')
+   lower_key=route_key(split_idle,'studio','add')
    assert studio_key!=lower_key
    if a.xvfb:
     def choose_both(click,write,capture,wait):
@@ -217,6 +220,14 @@ def main():
      wait(lambda:saved()==probe_paths)
      assert not listener()['running'] and action('status')['mode']=='unavailable'
      time.sleep(.22);capture('native-independent-app-rules')
+     choices=gui_run('app-saved-actions-layout',filter_app,1.95)
+     assert 'Not captured' in choices and 'Proxy rule' in choices
+     remove_key=route_key(choices,'studio','remove')
+     click(*center(choices,remove_key))
+     wait(lambda:saved()=={str(probes[0][0])})
+     time.sleep(.4);capture('native-rule-removed-only')
+     click(*center(split_idle,lower_key))
+     wait(lambda:saved()==probe_paths)
      close_process(probes[0][1])
      click(*center(split_idle,'refresh-apps'));time.sleep(.65)
      click(*center(split_idle,'filter-selected'));time.sleep(.25)
@@ -234,7 +245,8 @@ def main():
    assert not action('status')['running'] and not listener()['running']
    prove('split-app-evidence',{'native_window_input':bool(a.xvfb),'real_processes_same_name_distinct_case_paths':True,
      'first_source_file_import_returns_to_split':True,'rules_saved_independently':True,'exit_observed_rule_retained':True,
-     'capture':False,'loopback_auto_started':False})
+     'capture':False,'loopback_auto_started':False,'actual_route_status_is_read_only':True,
+     'removal_and_readd_verified_in_native_window':bool(a.xvfb)})
   assert listener()['state']=='stopped'
   def cleanup():
    try:action('listener-stop')
@@ -266,6 +278,11 @@ def main():
   if gui:
    split_on=gui_run('start-from-split',[{'t':.85,'key':'power'}],4.0,during=exercise);assert 'Stop local proxy' in split_on and 'Only explicitly connected apps' in split_on and 'App capture unavailable' in split_on,split_on[-1800:]
   else: action('listener-start');exercise()
+  if gui:
+   assert 'Not captured' in split_on and 'Local connections' in split_on
+   connections=gui_run('split-go-to-observed-local-connections',
+     [tap(.85,'split-local-connections')],2.4)
+   assert 'activity-page' in connections and 'Local Slyne listener only' in connections
   old=listener()['session'];assert action('listener-stop','--if-session','0'*32,ok=False)['error']=='listener_session_changed';assert listener()['session']==old
   if gui:
    res=gui_run('stop-from-split',[{'t':.85,'key':'power'}],2.8);assert 'Start local proxy' in res and 'Stop local proxy' not in res
@@ -342,7 +359,30 @@ def main():
   assert action('listener-start','--browser-profile','absent',ok=False)['error']=='unknown_browser_profile'
   if a.xvfb:
    split_points=[center(split_idle,'power'),center(split_on,'power')]
-   native_session(a,root,env,gui,profile,lambda:wait('running'),exercise,lambda:wait('stopped'),prove,split_points)
+   def inspect_live_split(click,write,capture,wait_window):
+    session=listener()['session']
+    assert not action('status')['running'] and action('status')['mode']=='unavailable'
+    click(*center(split_on,'app-search'));write('qaeditor');time.sleep(.35)
+    capture('native-local-proxy-on-app-not-captured')
+    with contextlib.ExitStack() as flows:
+     through=kept(flows,port,SELECTOR_HOST,target)
+     direct=kept(flows,port,'ordinary.slyne.test',target)
+     click(*center(split_on,'split-local-connections'))
+     check_exit(through,'while-connections-page-open','UPSTREAM')
+     check_exit(direct,'while-connections-page-open','DIRECT')
+     def confirmed_routes():
+      d=action('diagnostics')
+      return d['live'] and d['scope']=='relay_loopback' and {r['route'] for r in d['connections']} >= {'upstream','direct'}
+     wait_window(confirmed_routes)
+     time.sleep(1.55)
+     capture('native-scoped-local-connections')
+    click(*center(split_on,'nav-rules'));time.sleep(.45)
+    assert listener()['session']==session
+    prove('native-split-live-scope',{'app_capture_unavailable':True,'process_declared_direct':False,
+      'shortcut_to_scoped_connections':True,'distinct_live_listener_routes':['upstream','direct'],
+      'listener_session_unchanged_when_inspecting':True})
+   native_session(a,root,env,gui,profile,lambda:wait('running'),exercise,lambda:wait('stopped'),prove,
+     split_points,when_running=inspect_live_split)
    idle=gui_run('domain-control-layout',page,2.05)
    points=[center(idle,'nav-rules'),center(idle,'rules-domains'),center(idle,'browser-start-proxy'),center(on,'browser-stop-proxy')]
    def verify_browser_window():

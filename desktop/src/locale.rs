@@ -49,8 +49,17 @@ impl Locale {
             "Local proxy is stopped" => "本地代理未启动",
             "Checking local proxy…" => "正在核实本地代理…",
             "Local proxy state is unverified" => "本地代理状态未核实",
-            "Saved intent only" => "仅保存规则",
-            "Unmanaged" => "不接管",
+            "Saved rule" => "已存规则",
+            "Current route" => "实际流向",
+            "Not captured" => "未接管",
+            "Add proxy rule" => "添加代理规则",
+            "Proxy rule" => "代理规则",
+            "Remove proxy rule" => "移除代理规则",
+            "Slyne has not taken over this app. Its route outside Slyne is unknown." => {
+                "Slyne 未接管此应用，应用在 Slyne 之外的路径未知。"
+            }
+            "No connection has been verified for this app." => "还没有核实属于此应用的连接。",
+            "Local connections" => "查看本地连接",
             "Saved rules" => "已保存规则",
             "App rule saved. Existing traffic unchanged." => "已保存应用规则，未改变现有流量。",
             "Could not confirm the saved app rule. Refresh to check." => "未能确认规则已保存，请刷新查看。",
