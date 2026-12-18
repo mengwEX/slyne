@@ -1,0 +1,59 @@
+{
+  "platform": "Linux x86_64, native X11 window, isolated loopback network namespace",
+  "base_commit": "a7d3ad758f112dbf064ad5f4b1622bc94d1e7676",
+  "scope": "one explicit ephemeral Chromium profile using the tested inline PAC, not existing apps or system routing",
+  "test": "tests/browser_https_profile.py --gui --xvfb (see docs/browser-handoff-acceptance.md)",
+  "engine": {
+    "name": "Mihomo Meta v1.19.35",
+    "sha256": "ca4825ba317d5c3bdc0822e64216c0f103fa58e4d80e1b2ee38f4e6f073526d4"
+  },
+  "browser_bundle": {
+    "download": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-headless-shell-linux64.zip",
+    "sha256": "698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802"
+  },
+  "built_debug_binaries_sha256": {
+    "relay-rs": "c76b1977b604148df7c7f3f5c71f11afaedc6e3953c2585a2b5c88a7860aa116",
+    "relay-rs-desktop": "17923c880641929c230438fa7c86e2f11ee6d818405c0b82f48efa24aaa011da"
+  },
+  "native_session": {
+    "profile": "tls-fixture",
+    "revision": "6708390d72c11c39748954eede5bb2db0aac48cce1b24201bb387e20d6e4c01a",
+    "pac_sha256": "b51f2ed33a1010e93a078ad6634d45d28a36a0b15b353bd5049ad84d6233df06",
+    "native_x11_clipboard": true,
+    "clipboard_matches_attested_cli": true,
+    "tls_sni_same_ipv4_and_port": true,
+    "exact_direct": "direct.example.test",
+    "suffix_proxy": "proxy.example.test",
+    "default_direct": "unlisted.test",
+    "untrusted_certificate_rejected": true,
+    "refused_and_stopped_listener_no_origin_sni": true,
+    "direct_still_works": true,
+    "stale_revision_and_session_no_config": true,
+    "existing_browser_or_system_settings_changed": false,
+    "browser": "Google Chrome for Testing 159.0.8154.112"
+  },
+  "browser_observations": [
+    "direct.example.test direct (TLS 1.3)",
+    "proxy.example.test via SOCKS tunnel (TLS 1.3)",
+    "unlisted.test direct (TLS 1.3)",
+    "untrusted.example.test refused: ERR_CERT_AUTHORITY_INVALID",
+    "refused.example.test refused: ERR_CONNECTION_CLOSED",
+    "direct.example.test direct (TLS 1.3)",
+    "offline.example.test refused: ERR_PROXY_CONNECTION_FAILED",
+    "unlisted.test direct (TLS 1.3)"
+  ],
+  "desktop_tests": {
+    "passed": 24,
+    "failed": 0
+  },
+  "native_screenshot_sha256": {
+    "native-browser-config-copied.png": "ab118da3b95b9a92e42dc9641bd62267b6f516427acce502395dcbf7061fb5de",
+    "native-browser-config-stale-refused.png": "f460b2e6329f960746ee3783c7682ee15a2e1f6e03fec94eecdcef6d8019c70a"
+  },
+  "limits": [
+    "Chromium Headless on Linux only; no Windows installed-app test",
+    "Only intact PAC already loaded into the isolated profile: cannot assert no fallback if PAC is missing, truncated or ignored",
+    "Recopy and reopen the isolated profile whenever the listener/configuration changes; an old PAC is not bound to a future session on the same port",
+    "No transparent routing of running applications or evidence about games"
+  ]
+}

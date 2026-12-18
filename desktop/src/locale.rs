@@ -187,6 +187,16 @@ impl Locale {
             "Stop local proxy" => "停止本地代理",
             "Stop local proxy and quit" => "停止本地代理并退出",
             "Start proxy with these rules" => "启用这组规则",
+            "Copy browser config" => "复制浏览器配置",
+            "For an isolated Chromium profile" => "仅供独立 Chromium 资料目录使用",
+            "Browser configuration could not be verified." => "未能核实浏览器配置，未复制。",
+            "Too many rules for an inline browser configuration." => "规则过多，无法安全复制为内联配置。",
+            "The browser rules or listener changed. Refresh before copying." => {
+                "规则或监听已变化，刷新核实后再复制。"
+            }
+            "Browser configuration copied. No browser settings were changed." => "已复制配置，未改浏览器设置。",
+            "The clipboard could not be written. No browser settings were changed." => "剪贴板写入失败，未改浏览器设置。",
+            "Copying browser configuration…" => "正在复制浏览器配置…",
             "Local browser proxy · Last check" => "浏览器分流 · 上次核实",
             "Check rules and local status" => "刷新规则与本地状态",
             "Saved rules are not running" => "仅保存，未启用",

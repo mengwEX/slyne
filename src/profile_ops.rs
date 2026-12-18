@@ -2,6 +2,7 @@
 use crate::browser::{Profile, Rule};
 use crate::desktop::{lock_settings, write_private};
 use anyhow::{Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ring::digest;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,6 +12,9 @@ use toml_edit::{DocumentMut, Item, Table};
 const LIMIT_BYTES: u64 = 2 * 1024 * 1024;
 const LIMIT_PROFILES: usize = 64;
 const SCOPE: &str = "explicit_browser_profile";
+const INLINE_PREFIX: &str = "data:application/x-ns-proxy-autoconfig;base64,";
+// Room for the isolated profile path and remaining argv on Windows.
+const INLINE_LIMIT: usize = 24 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +34,14 @@ pub struct Delete {
 pub struct Trace {
     id: String,
     hostname: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handoff {
+    id: String,
+    if_revision: String,
+    if_session: String,
 }
 
 struct Snapshot {
@@ -223,6 +235,31 @@ pub fn delete(path: &Path, input: Delete) -> Result<Value> {
     state.commit(path)?;
     Ok(envelope(json!({"deleted":input.id,"changed":true})))
 }
+pub fn handoff(path: &Path, input: Handoff) -> Result<Value> {
+    validate_id(&input.id)?;
+    ensure!(
+        input.if_revision.len() == 64 && input.if_revision.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid_browser_revision"
+    );
+    crate::managed_listener::with_browser_session(
+        path, &input.id, &input.if_revision, &input.if_session,
+        |port| {
+            let _settings = lock_settings(path)?;
+            let saved = Snapshot::get(path)?;
+            let rules = saved.profiles.get(&input.id)
+                .ok_or_else(|| anyhow::anyhow!("browser_profile_not_found"))?;
+            ensure!(revision(rules)? == input.if_revision, "browser_profile_changed");
+            let mut url = String::from(INLINE_PREFIX);
+            STANDARD.encode_string(rules.pac(port)?, &mut url);
+            ensure!(url.len() <= INLINE_LIMIT, "browser_inline_config_too_large");
+            Ok(envelope(json!({"handoff":{
+                "id":input.id,"revision":input.if_revision,"listener_session":input.if_session,
+                "kind":"inline_pac_url","config_url":url
+            }})))
+        },
+    )
+}
+
 pub fn trace(path: &Path, input: Trace) -> Result<Value> {
     validate_id(&input.id)?;
     let state = Snapshot::get(path)?;

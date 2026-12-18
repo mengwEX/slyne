@@ -29,7 +29,23 @@ pub struct Wire {
     pub hostname: Option<String>,
     pub matched_domain: Option<String>,
     pub error: Option<String>,
+    pub handoff: Option<Handoff>,
 }
+#[derive(Debug, Deserialize)]
+pub struct Handoff {
+    id: String,
+    revision: String,
+    listener_session: String,
+    kind: String,
+    config_url: String,
+}
+
+struct HandoffRequest {
+    id: String,
+    revision: String,
+    session: String,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Op {
     List,
@@ -59,6 +75,7 @@ pub struct Model {
     page: usize,
     requested_id: String,
     requested_host: String,
+    handoff_requested: Option<HandoffRequest>,
 }
 const LIMIT: usize = 10;
 fn id_ok(id: &str) -> bool {
@@ -551,6 +568,86 @@ fn current_policy(s: &State, profile: &str, revision: &str) -> bool {
         && s.browser.rev.as_deref() == Some(revision)
 }
 
+fn request_handoff(s: &mut State, id: &str, revision: &str, session: &str) {
+    if !s.ready()
+        || s.browser.pending()
+        || s.browser.changed_elsewhere
+        || !current_policy(s, id, revision)
+        || local_runtime(s, id, revision) != (Runtime::Current { session })
+    {
+        return;
+    }
+    match Call::json(
+        "browser-profile-handoff",
+        json!({"id":id,"if_revision":revision,"if_session":session}),
+    ) {
+        Ok(call) => {
+            s.browser.handoff_requested = Some(HandoffRequest {
+                id: id.into(),
+                revision: revision.into(),
+                session: session.into(),
+            });
+            s.dispatch(Job::BrowserHandoff, call);
+        }
+        Err(e) => s.message = e,
+    }
+}
+
+fn matches_handoff(h: &Handoff, request: &HandoffRequest) -> bool {
+    const PREFIX: &str = "data:application/x-ns-proxy-autoconfig;base64,";
+    h.id == request.id
+        && h.revision == request.revision
+        && h.listener_session == request.session
+        && h.kind == "inline_pac_url"
+        && h.config_url.len() <= 24 * 1024
+        && h.config_url.strip_prefix(PREFIX).is_some_and(|payload| {
+            !payload.is_empty()
+                && payload.len() % 4 == 0
+                && payload.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        })
+}
+
+pub(crate) fn finish_handoff(
+    s: &mut State,
+    result: Result<&Reply, &'static str>,
+    tx: &mut Tx,
+) -> &'static str {
+    let Some(request) = s.browser.handoff_requested.take() else {
+        return "Browser configuration could not be verified.";
+    };
+    let Ok(reply) = result else {
+        return "Browser configuration could not be verified.";
+    };
+    if !typed(reply) {
+        return match reply.browser_wire.error.as_deref() {
+            Some("browser_inline_config_too_large") => "Too many rules for an inline browser configuration.",
+            Some("browser_listener_not_verified" | "listener_session_changed"
+                | "browser_profile_changed" | "browser_listener_profile_changed"
+                | "browser_profile_not_found") => "The browser rules or listener changed. Refresh before copying.",
+            _ => "Browser configuration could not be verified.",
+        };
+    }
+    let Some(handoff) = reply.browser_wire.handoff.as_ref().filter(|h| matches_handoff(h, &request)) else {
+        return "Browser configuration could not be verified.";
+    };
+    if !s.foreground || !current_policy(s, &request.id, &request.revision)
+        || s.browser.pending() || s.browser.changed_elsewhere
+        || local_runtime(s, &request.id, &request.revision) != (Runtime::Current { session: &request.session })
+    {
+        return "The browser rules or listener changed. Refresh before copying.";
+    }
+    // Do not report anything as copied until the native clipboard acknowledges.
+    // The URL never goes into a view, a notification, or the desktop event log.
+    tx.copy_then(handoff.config_url.clone(), |s: &mut State, saved, _| {
+        s.message = if saved.is_ok() {
+            "Browser configuration copied. No browser settings were changed."
+        } else {
+            "The clipboard could not be written. No browser settings were changed."
+        };
+    });
+    "Copying browser configuration…"
+}
+
 fn runtime_bar(s: &State, t: Tone, revision: &str) -> El {
     let b = &s.browser;
     let id = b.draft_id.text.as_str();
@@ -680,6 +777,23 @@ fn runtime_bar(s: &State, t: Tone, revision: &str) -> El {
             copy(t, "Stopping disconnects apps using this local proxy.", SMALL, t.muted)
                 .wrap()
                 .key("browser-stop-scope"),
+        );
+    }
+    if let Runtime::Current { session } = state
+        && !b.pending()
+        && !b.changed_elsewhere
+    {
+        let (id, rev, session) = (id.to_owned(), revision.to_owned(), session.to_owned());
+        block = block.child(
+            row().key("browser-handoff").w_full().gap(8.).center_y()
+                .child(button(
+                    "browser-copy-handoff",
+                    "Copy browser config",
+                    Some(Icon::Browser),
+                    t, ready, false,
+                    move |s, _| request_handoff(s, &id, &rev, &session),
+                ))
+                .child(copy(t, "For an isolated Chromium profile", SMALL, t.muted).wrap()),
         );
     }
     block
@@ -1133,6 +1247,24 @@ pub fn view(s: &State, t: Tone) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_receipt_matches_exact_request_and_inline_scheme() {
+        let req = HandoffRequest {
+            id: "work".into(), session: "a".repeat(32), revision: "b".repeat(64),
+        };
+        let mut report = Handoff {
+            id: req.id.clone(), revision: req.revision.clone(), listener_session: req.session.clone(),
+            kind: "inline_pac_url".into(),
+            config_url: "data:application/x-ns-proxy-autoconfig;base64,cGFj".into(),
+        };
+        assert!(matches_handoff(&report, &req));
+        report.listener_session = "0".repeat(32);
+        assert!(!matches_handoff(&report, &req));
+        report.listener_session = req.session.clone();
+        report.config_url = "file:///tmp/foreign-config.pac".into();
+        assert!(!matches_handoff(&report, &req));
+    }
 
     #[test]
     fn loaded_rules_require_scoped_session_and_exact_profile_revision() {

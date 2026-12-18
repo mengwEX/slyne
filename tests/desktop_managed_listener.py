@@ -22,7 +22,7 @@ class LabDNS(socketserver.BaseRequestHandler):
   body=b''
   if allowed and kind==1:body=b'\xc0\x0c'+struct.pack('!HHIH',1,1,1,4)+socket.inet_aton(LOOP)
   sock.sendto(data[:2]+struct.pack('!HHHHH',0x8180 if allowed else 0x8183,1,int(bool(body)),0,0)+q+body,self.client_address)
-def native_session(a, root, base_env, gui, profile, running, exercise, stopped, prove, domain_points=None, visit=None, when_running=None):
+def native_session(a, root, base_env, gui, profile, running, exercise, stopped, prove, domain_points=None, visit=None, when_running=None, clipboard=False):
  """Drive the production X11 window, not a snapshot scene. XTEST only targets our private X server."""
  import re, secrets
  root.mkdir(mode=0o700,exist_ok=True)
@@ -83,7 +83,13 @@ x.XSync(p,0);x.XCloseDisplay(p)"""
   time.sleep(.85)
   if visit is not None:
    assert (width,height)==(1024,680)
-   visit(click,lambda text:send('write',text),capture,wait_until)
+   def read_clipboard():
+    # X11 selection is fetched from our private authenticated display only.
+    script = 'import tkinter as tk; r=tk.Tk(); r.withdraw(); print(r.clipboard_get()); r.destroy()'
+    data=subprocess.run([os.sys.executable,'-c',script],env=env,text=True,
+     capture_output=True,timeout=5)
+    return data.stdout.rstrip('\n') if data.returncode==0 else None
+   visit(click,lambda text:send('write',text),capture,wait_until,*([read_clipboard] if clipboard else []))
    return
   if domain_points:
    # Coordinates come from the same build's measured 1024x680 accessibility

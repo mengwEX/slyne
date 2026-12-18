@@ -70,6 +70,8 @@ pub enum Action {
     BrowserProfileDelete,
     /// Explain a hypothetical one-host decision for a saved policy (not live).
     BrowserProfileTrace,
+    /// Generate an inline PAC for an exact verified local browser session. Does not configure a browser.
+    BrowserProfileHandoff,
     Diagnostics,
     DiagnosticLogs,
 }
@@ -272,6 +274,9 @@ fn run(action: Action, path: &Path) -> Result<Value> {
         Action::BrowserProfileSave => crate::profile_ops::save(path, read_input_limit(256 * 1024)?),
         Action::BrowserProfileDelete => crate::profile_ops::delete(path, read_input()?),
         Action::BrowserProfileTrace => crate::profile_ops::trace(path, read_input()?),
+        Action::BrowserProfileHandoff => {
+            crate::profile_ops::handoff(&std::path::absolute(path)?, read_input()?)
+        }
         Action::SourceAllowance => crate::sources::import_allowance(path, read_input()?),
         Action::Sources => crate::sources::list(path),
         Action::SourceImport => crate::sources::import(path, read_input()?),

@@ -137,6 +137,7 @@ impl Default for State {
 enum Job {
     Update(updates_panel::Op),
     Browser(ui::browser_rules::Op),
+    BrowserHandoff,
     Remote(ui::provider_flow::Operation),
     Refresh,
     Import,
@@ -554,6 +555,7 @@ impl State {
                     | Job::Select
                     | Job::Browser(ui::browser_rules::Op::Trace | ui::browser_rules::Op::Delete)
                     | Job::Update(_)
+                    | Job::BrowserHandoff
             ) {
                 None
             } else {
@@ -603,6 +605,11 @@ impl State {
             (_, Job::Remote(op)) => {
                 ui::provider_flow::result(self, op, outcome.primary.as_ref().map_err(|e| *e))
             }
+            (_, Job::BrowserHandoff) => ui::browser_rules::finish_handoff(
+                self,
+                outcome.primary.as_ref().map_err(|e| *e),
+                tx,
+            ),
             (_, Job::Browser(op)) => self
                 .browser
                 .finish(op, outcome.primary.as_ref().map_err(|e| *e)),

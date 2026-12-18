@@ -244,6 +244,37 @@ fn view(p: &Path) -> Result<Value> {
     }
     Ok(v)
 }
+/// Exclude cooperative listener replacement while consuming an attested browser
+/// session. The returned PAC still isn't a claim that a browser has adopted it.
+pub(crate) fn with_browser_session<T>(
+    path: &Path,
+    id: &str,
+    revision: &str,
+    session: &str,
+    f: impl FnOnce(u16) -> Result<T>,
+) -> Result<T> {
+    ensure!(valid(session), "listener_session_changed");
+    let _op = lock(path, ".listener-op.lock")?;
+    let active = view(path)?;
+    ensure!(
+        active["scope"] == "managed_loopback"
+            && active["state"] == "running"
+            && active["running"] == true
+            && active["app_capture"] == false
+            && active["tun"] == false
+            && active["host"] == "127.0.0.1",
+        "browser_listener_not_verified"
+    );
+    ensure!(active["session"] == session, "listener_session_changed");
+    ensure!(active["browser_profile"] == id, "browser_listener_profile_changed");
+    ensure!(active["browser_revision"] == revision, "browser_profile_changed");
+    let port = active["port"]
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|n| *n >= 1024)
+        .ok_or_else(|| anyhow::anyhow!("browser_listener_not_verified"))?;
+    f(port)
+}
 pub fn snapshot(p: &Path) -> Value {
     view(p).unwrap_or_else(|_|json!({"scope":"managed_loopback","state":"unverified","running":false,"app_capture":false,"tun":false}))
 }

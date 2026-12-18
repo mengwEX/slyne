@@ -6,6 +6,8 @@ Start with a trusted Mihomo installation and a usable configured source/selected
 
 An unsaved edit stays a draft, and saving an update does not change the already-running session. If the older rules are still loaded, the pane shows that distinction. Stop that exact session explicitly (this disconnects traffic using it), then start the saved version. It cannot stop a listener for a different profile, or turn an unverified reply into “loaded.” Use the refresh control to resolve an external change. **Preview route** is still a rule lookup, never evidence of an observed connection. See [browser setup and rule precedence](browser-domain-routing.md).
 
+The domain-rule pane can also copy a [revision- and session-checked inline browser configuration](browser-domain-routing.md#use-from-a-separate-chromium-profile); clipboard success does not mean a browser adopted it. Nothing is configured in the OS or any installed browser.
+
 **Connections & logs** shows the existing redacted, authenticated engine observations. Throughput covers only this listener, not the computer. Closing to the tray leaves it running; **Stop local proxy and quit** also closes the owned session. Failure to confirm stop is not a success.
 
 ## Agent/terminal
