@@ -32,6 +32,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $version = ((cargo +stable metadata --locked --no-deps --format-version=1 --manifest-path desktop/Cargo.toml | ConvertFrom-Json).packages | Where-Object Name -eq 'relay-rs-desktop').version
+          if ($version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Expected a three-part Preview version' }
+          $previewVersion = [version]$version
+          if ($previewVersion.Major -gt 255 -or $previewVersion.Minor -gt 255 -or $previewVersion.Build -ge 65535) { throw 'Preview version leaves no valid next patch for the signed update fixture' }
+          $nextVersion = '{0}.{1}.{2}' -f $previewVersion.Major, $previewVersion.Minor, ($previewVersion.Build + 1)
           cargo +stable build --release --locked --target x86_64-pc-windows-msvc
           $env:RELAY_DESKTOP_WINDOWS_PACKAGE_PREVIEW = '1'
           cargo +stable build --manifest-path desktop/Cargo.toml --release --locked --target x86_64-pc-windows-msvc
@@ -44,15 +48,9 @@ jobs:
           & ./.wix/wix.exe build -arch x64 -d "Version=$version" -d "Cli=$cli" -d "Desktop=$desktop" -d "Icon=$icon" -o $msi packaging/relay-desktop.wxs
           $legacy = Join-Path $env:RUNNER_TEMP 'relay-cli-side-by-side-fixture.msi'
           & ./.wix/wix.exe build -arch x64 -d "Version=0.1.1" -d "Payload=$cli" -o $legacy packaging/relay.wxs
-          $legacyInstall = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn /norestart' -f $legacy) -WindowStyle Hidden -PassThru -Wait
-          if ($legacyInstall.ExitCode -ne 0) { throw "Legacy fixture install exit $($legacyInstall.ExitCode)" }
-          $legacyExe = Join-Path $env:LOCALAPPDATA 'Relay RS\relay-rs.exe'
-          $legacyHash = (Get-FileHash $legacyExe).Hash
-          $legacyMarker = Get-ItemPropertyValue HKCU:\Software\RelayRS -Name InstallFolder
-          $legacyPath = [Environment]::GetEnvironmentVariable('Path', 'User')
           $previous = (Resolve-Path _previous_slyne_preview).Path
           $oldVersion = ((cargo +stable metadata --manifest-path "$previous/desktop/Cargo.toml" --locked --no-deps --format-version=1 | ConvertFrom-Json).packages | Where-Object Name -eq 'relay-rs-desktop').version
-          if ($oldVersion -ne '0.2.1' -or $version -ne '0.2.2' -or ([version]$version -le [version]$oldVersion)) { throw 'Refusing a non-upgrade desktop candidate' }
+          if ($oldVersion -ne '0.2.1' -or $previewVersion -le [version]$oldVersion) { throw 'Refusing a non-upgrade desktop candidate' }
           # Rebuild the historical binaries and its own WiX template. Merely changing
           # the version on an MSI containing the candidate binaries is not an upgrade test.
           $previousTargets = Join-Path $env:RUNNER_TEMP 'slyne-history-target'
@@ -62,6 +60,17 @@ jobs:
           $oldGui = (Resolve-Path "$previousTargets/x86_64-pc-windows-msvc/release/relay-rs-desktop.exe").Path
           $old = Join-Path $env:RUNNER_TEMP 'relay-preview-upgrade-fixture.msi'
           & ./.wix/wix.exe build -arch x64 -d "Version=$oldVersion" -d "Cli=$oldCli" -d "Desktop=$oldGui" -o $old "$previous/packaging/relay-desktop.wxs"
+          # Keep this separate from the actual historical upgrade. This MSI has today's version
+          # and a new ProductCode, but the historical payloads make an overwrite detectable.
+          $collision = Join-Path $env:RUNNER_TEMP 'relay-preview-same-version-fixture.msi'
+          & ./.wix/wix.exe build -arch x64 -d "Version=$version" -d "Cli=$oldCli" -d "Desktop=$oldGui" -d "Icon=$icon" -o $collision packaging/relay-desktop.wxs
+          python -B tests/windows_same_version_msi.py --candidate-msi $msi --fixture-msi $collision --candidate-cli $cli --candidate-gui $desktop --fixture-cli $oldCli --fixture-gui $oldGui
+          $legacyInstall = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn /norestart' -f $legacy) -WindowStyle Hidden -PassThru -Wait
+          if ($legacyInstall.ExitCode -ne 0) { throw "Legacy fixture install exit $($legacyInstall.ExitCode)" }
+          $legacyExe = Join-Path $env:LOCALAPPDATA 'Relay RS\relay-rs.exe'
+          $legacyHash = (Get-FileHash $legacyExe).Hash
+          $legacyMarker = Get-ItemPropertyValue HKCU:\Software\RelayRS -Name InstallFolder
+          $legacyPath = [Environment]::GetEnvironmentVariable('Path', 'User')
           $oldInstall = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn /norestart' -f $old) -WindowStyle Hidden -PassThru -Wait
           if ($oldInstall.ExitCode -ne 0) { throw "Previous preview fixture install exit $($oldInstall.ExitCode)" }
           $previousBinary = Join-Path $env:LOCALAPPDATA 'Relay RS Preview/relay-rs.exe'
@@ -127,7 +136,7 @@ jobs:
             # Sign and stage the bytes of a genuine next-version WiX package with a test-only key.
             # The destination is a temporary test profile; the staged candidate must never run.
             $candidate = Join-Path $env:RUNNER_TEMP 'relay-signed-update-candidate.msi'
-            & ./.wix/wix.exe build -arch x64 -d "Version=0.2.3" -d "Cli=$cli" -d "Desktop=$desktop" -d "Icon=$icon" -o $candidate packaging/relay-desktop.wxs
+            & ./.wix/wix.exe build -arch x64 -d "Version=$nextVersion" -d "Cli=$cli" -d "Desktop=$desktop" -d "Icon=$icon" -o $candidate packaging/relay-desktop.wxs
             $env:RELAY_TEST_NEXT_PREVIEW_MSI = $candidate
             $env:RELAY_TEST_INSTALLED_PREVIEW_CLI = $cli
             try {
