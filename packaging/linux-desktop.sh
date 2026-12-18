@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cli=$1 desktop=$2 version=$3 out=$4
+cli=$1 desktop=$2 app_version=$3 out=$4
+# Debian-only revision: allow a package-runtime fix to upgrade an installed app version.
+version="${app_version}-1"
 assets="$(cd "$(dirname "${BASH_SOURCE[0]}")/../desktop/assets" && pwd)"
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
@@ -25,7 +27,7 @@ Architecture: $(dpkg --print-architecture)
 Maintainer: Meng Wang <mengw.ex@gmail.com>
 Section: net
 Priority: optional
-Depends: libc6 (>= 2.35), libxkbcommon0, libvulkan1
+Depends: libc6 (>= 2.35), libxkbcommon0, libxkbcommon-x11-0, libvulkan1
 Homepage: https://github.com/mengwEX/slyne
 Description: Slyne desktop and CLI for local proxy routing
  Native window and agent-friendly command line.
