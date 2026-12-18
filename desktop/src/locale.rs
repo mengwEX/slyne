@@ -316,8 +316,8 @@ impl Locale {
             "Check your trusted preview feed. Installing an update is always manual." => {
                 "检查受信任的预览版更新源。安装始终由你手动完成。"
             }
-            "Verified staging is available only for the Windows x64 preview." => {
-                "只有 Windows x64 预览版支持验证并暂存安装包。"
+            "This installation does not support verified staging." => {
+                "当前安装方式不支持验证并暂存更新。"
             }
             "No trusted update feed configured. No network request was made." => {
                 "尚未配置受信任的更新源，没有发起网络请求。"

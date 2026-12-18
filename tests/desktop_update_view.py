@@ -21,10 +21,17 @@ def main(gui,cli):
         first=replay(False)
         assert "Installing an update is always manual" in first and "check-update" in first
         second=replay(True)
-        assert "Verified staging is available only for the Windows x64 preview." in second and "stage-update" not in second
+        receipt=json.loads(subprocess.check_output([cmd,"--config",cfg,"desktop","update-check"],text=True))
+        # An unpackaged runner should not activate Debian updates. A runner with the matching
+        # desktop DEB installed has real package identity, but this fresh config has no feed.
+        expected={
+            "unsupported_install":"This installation does not support verified staging.",
+            "not_configured":"No trusted update feed configured. No network request was made.",
+        }
+        assert receipt["ok"] and not receipt["auto_install"] and receipt["update_state"] in expected
+        assert expected[receipt["update_state"]] in second and "stage-update" not in second
         assert not (root/"verified-updates").exists() and not (root/"update.toml").exists()
-        assert "unsupported_install" in subprocess.check_output([cmd,"--config",cfg,"desktop","update-check"],text=True)
-        print("PASS: native Settings opens without a check, and an explicit click consumes the actual unsupported-platform CLI receipt. No install, feed or staged file.")
+        print("PASS: native Settings opens without a check, and an explicit click consumes the actual package-check CLI receipt. No install, feed or staged file.")
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("gui",type=Path);p.add_argument("cli",type=Path)
     a=p.parse_args();main(a.gui,a.cli)

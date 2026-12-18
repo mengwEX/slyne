@@ -8,6 +8,8 @@ mod live_nodes;
 mod profile_ops;
 mod sources;
 mod update;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod update_deb;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};

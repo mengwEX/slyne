@@ -1,4 +1,4 @@
-//! Opt-in, signed manifest verification for the installed Windows desktop preview.
+//! Opt-in, signed manifest verification for the installed desktop preview.
 //! The updater never spawns an installer, downloads an installer, or edits settings.
 
 use anyhow::{Context, Result, bail, ensure};
@@ -16,12 +16,28 @@ const MAX_META: u64 = 64 * 1024;
 const MAX_INSTALLER: u64 = 128 * 1024 * 1024;
 const CHANNEL: &str = "preview";
 const UPGRADE_CODE: &str = "c68b50af-07d5-4cc9-938f-372def61e483";
-const TARGET: &str = "windows-x64-msi";
+const MSI_TARGET: &str = "windows-x64-msi";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Msi,
+    #[cfg_attr(not(target_os="linux"), allow(dead_code))]
+    Deb,
+}
+impl Format {
+    fn filename(self, version: Version) -> String {
+        match self {
+            Self::Msi => format!("relay-rs-{version}-windows-x64-desktop-preview.msi"),
+            Self::Deb => format!("relay-rs-{version}-linux-amd64-desktop-preview.deb"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-struct Version(u8, u8, u16);
+pub(crate) struct Version(u8, u8, u16);
 impl Version {
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         fn piece<T: std::str::FromStr>(part: &str) -> Option<T> {
             if part.is_empty() || (part.len() > 1 && part.starts_with('0'))
                 || !part.bytes().all(|b| b.is_ascii_digit())
@@ -61,7 +77,8 @@ struct Envelope {
 struct Document {
     schema: u32,
     channel: String,
-    upgrade_code: String,
+    upgrade_code: Option<String>,
+    debian_package: Option<String>,
     target: String,
     version: String,
     installer_name: String,
@@ -71,6 +88,7 @@ struct Document {
 
 #[derive(Debug)]
 struct Candidate {
+    format: Format,
     version: Version,
     file_name: String,
     hash: [u8; 32],
@@ -145,7 +163,7 @@ fn manifest(source: &str) -> Result<Vec<u8>> {
     }
 }
 
-fn validate(bytes: &[u8], public_key: &[u8; 32]) -> Result<Candidate> {
+fn validate(bytes: &[u8], public_key: &[u8; 32], format: Format) -> Result<Candidate> {
     ensure!(bytes.len() as u64 <= MAX_META, "update_metadata_too_large");
     let frame: Envelope = serde_json::from_slice(bytes)
         .map_err(|_| anyhow::anyhow!("invalid_update_manifest"))?;
@@ -156,14 +174,18 @@ fn validate(bytes: &[u8], public_key: &[u8; 32]) -> Result<Candidate> {
         .map_err(|_| anyhow::anyhow!("invalid_update_signature"))?;
     let data: Document = serde_json::from_str(&frame.document)
         .map_err(|_| anyhow::anyhow!("invalid_update_manifest"))?;
-    ensure!(data.schema == 1 && data.channel == CHANNEL
-        && data.upgrade_code.eq_ignore_ascii_case(UPGRADE_CODE)
-        && data.target == TARGET, "wrong_update_package");
+    let scope_ok = match format {
+        Format::Msi => data.schema == 1 && data.target == MSI_TARGET && data.debian_package.is_none()
+            && data.upgrade_code.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(UPGRADE_CODE)),
+        Format::Deb => data.schema == 2 && data.target == "linux-amd64-desktop-deb"
+            && data.debian_package.as_deref() == Some("relay-rs") && data.upgrade_code.is_none(),
+    };
+    ensure!(data.channel == CHANNEL && scope_ok, "wrong_update_package");
     let version = Version::parse(&data.version).context("invalid_update_version")?;
-    ensure!(data.installer_name == format!("relay-rs-{version}-windows-x64-desktop-preview.msi"),
-        "invalid_installer_filename");
+    ensure!(data.installer_name == format.filename(version), "invalid_installer_filename");
     ensure!((1..=MAX_INSTALLER).contains(&data.installer_size), "invalid_installer_size");
     Ok(Candidate {
+        format,
         version,
         file_name: data.installer_name,
         hash: decode_hex::<32>(&data.installer_sha256).context("invalid_installer_hash")?,
@@ -191,21 +213,45 @@ fn verified_copy(mut src: File, mut dst: impl Write, expected: &Candidate) -> Re
 }
 
 fn stage(source: &Path, cache: &Path, candidate: &Candidate) -> Result<PathBuf> {
-    ensure!(local_path(source) && source.file_name().and_then(|n| n.to_str())
-        == Some(candidate.file_name.as_str()), "wrong_installer_file");
+    let name_ok = source.file_name().and_then(|n| n.to_str()).is_some_and(|n|
+        n == candidate.file_name || (candidate.format == Format::Deb && n.ends_with(".deb")));
+    ensure!(local_path(source) && name_ok, "wrong_installer_file");
+    if candidate.format == Format::Deb {
+        ensure!(fs::symlink_metadata(source).is_ok_and(|m| m.is_file()), "wrong_installer_file");
+    }
     let src = File::open(source).map_err(|_| anyhow::anyhow!("installer_read_failed"))?;
     let info = src.metadata().map_err(|_| anyhow::anyhow!("installer_read_failed"))?;
     ensure!(info.is_file() && info.len() == candidate.size, "installer_size_mismatch");
-    fs::create_dir_all(cache).map_err(|_| anyhow::anyhow!("installer_stage_failed"))?;
+    match candidate.format {
+        #[cfg(all(target_os="linux", target_arch="x86_64"))]
+        Format::Deb => crate::update_deb::private_cache(cache)?,
+        Format::Msi => fs::create_dir_all(cache).map_err(|_| anyhow::anyhow!("installer_stage_failed"))?,
+        #[cfg(not(all(target_os="linux", target_arch="x86_64")))]
+        Format::Deb => bail!("unsupported_install"),
+    }
     let target = cache.join(&candidate.file_name);
     let mut staged = tempfile::NamedTempFile::new_in(cache)
         .map_err(|_| anyhow::anyhow!("installer_stage_failed"))?;
     // Copy and verify the same bytes before atomic publish; never execute them.
     verified_copy(src, &mut staged, candidate)?;
+    #[cfg(all(target_os="linux", target_arch="x86_64"))]
+    if candidate.format == Format::Deb {
+        // Inspect only the already authenticated private copy, not a replaceable download.
+        crate::update_deb::inspect(staged.path(), candidate.version)?;
+    }
     staged.as_file().sync_all().map_err(|_| anyhow::anyhow!("installer_stage_failed"))?;
     match staged.persist_noclobber(&target) {
         Ok(_) => (),
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+            if candidate.format == Format::Deb {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    let info = fs::symlink_metadata(&target).context("installer_stage_failed")?;
+                    ensure!(info.is_file() && info.nlink() == 1 && info.mode() & 0o077 == 0,
+                        "insecure_staged_installer");
+                }
+            }
             let present = File::open(&target).map_err(|_| anyhow::anyhow!("installer_stage_failed"))?;
             verified_copy(present, io::sink(), candidate)?;
         }
@@ -224,17 +270,17 @@ fn report(state: &str, current: Version, available: Option<Version>, staged: Opt
     })
 }
 
-fn run(config: &Path, selected: Option<&Path>, current: Version, supported: bool) -> Result<Value> {
-    if !supported {
+fn run(config: &Path, selected: Option<&Path>, current: Version, format: Option<Format>) -> Result<Value> {
+    let Some(format) = format else {
         return Ok(report("unsupported_install", current, None, None));
-    }
+    };
     let parent = config.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let Some(trust) = trust(&parent.join("update.toml"))? else {
         return Ok(report("not_configured", current, None, None));
     };
     let key = decode_hex::<32>(&trust.publisher_public_key).context("invalid_update_public_key")?;
     let bytes = manifest(&trust.manifest)?;
-    let candidate = validate(&bytes, &key)?;
+    let candidate = validate(&bytes, &key, format)?;
     if candidate.version <= current {
         ensure!(selected.is_none(), "installer_is_not_a_newer_version");
         let state = if candidate.version == current { "current" } else { "feed_is_older" };
@@ -253,7 +299,15 @@ pub fn execute(config: &Path, selected: Option<&Path>) -> Result<Value> {
         .context("invalid_desktop_package_version")?;
     let current = package.get("package").and_then(|p| p.get("version"))
         .and_then(toml::Value::as_str).and_then(Version::parse).context("invalid_desktop_package_version")?;
-    run(config, selected, current, cfg!(all(windows, target_arch = "x86_64")))
+    #[cfg(all(target_os="linux", target_arch="x86_64"))]
+    {
+        return match crate::update_deb::installed() {
+            Some(installed) => run(config, selected, installed, Some(Format::Deb)),
+            None => run(config, selected, current, None),
+        };
+    }
+    #[cfg(not(all(target_os="linux", target_arch="x86_64")))]
+    run(config, selected, current, cfg!(all(windows, target_arch = "x86_64")).then_some(Format::Msi))
 }
 
 #[cfg(test)]
@@ -268,7 +322,7 @@ mod tests {
     }
     fn doc(version: &str, file: &[u8]) -> Value {
         json!({
-            "schema":1,"channel":CHANNEL,"upgrade_code":UPGRADE_CODE,"target":TARGET,
+            "schema":1,"channel":CHANNEL,"upgrade_code":UPGRADE_CODE,"target":MSI_TARGET,
             "version":version,"installer_name":format!("relay-rs-{version}-windows-x64-desktop-preview.msi"),
             "installer_size":file.len(),
             "installer_sha256":hex(digest::digest(&digest::SHA256, file).as_ref()),
@@ -294,17 +348,17 @@ mod tests {
         let public_key: [u8;32]=key.public_key().as_ref().try_into().unwrap();
         let original=doc("0.2.2",b"fixture");
         let signed=envelope(original.clone(), &key);
-        assert_eq!(validate(&signed,&public_key).unwrap().version,Version(0,2,2));
-        assert!(validate(&signed,&[1u8;32]).is_err());
+        assert_eq!(validate(&signed,&public_key, Format::Msi).unwrap().version,Version(0,2,2));
+        assert!(validate(&signed,&[1u8;32], Format::Msi).is_err());
         let mut bad_frame: Value=serde_json::from_slice(&signed).unwrap();
         bad_frame["document"]=Value::String(bad_frame["document"].as_str().unwrap().replace("0.2.2","0.2.3"));
-        assert!(validate(&serde_json::to_vec(&bad_frame).unwrap(), &public_key).is_err());
+        assert!(validate(&serde_json::to_vec(&bad_frame).unwrap(), &public_key, Format::Msi).is_err());
         let mut package=original.clone();
         package["upgrade_code"]=json!("badscope");
-        assert!(validate(&envelope(package, &key), &public_key).is_err());
+        assert!(validate(&envelope(package, &key), &public_key, Format::Msi).is_err());
         let mut name=original;
         name["installer_name"]=json!("../../escape.msi");
-        assert!(validate(&envelope(name,&key), &public_key).is_err());
+        assert!(validate(&envelope(name,&key), &public_key, Format::Msi).is_err());
     }
 
     #[test]
@@ -314,8 +368,8 @@ mod tests {
         let before=b"port = 20022\n";
         fs::write(&config,before).unwrap();
         let current=Version(0,2,1);
-        assert_eq!(run(&config,None,current,true).unwrap()["update_state"],"not_configured");
-        assert_eq!(run(&config,None,current,false).unwrap()["update_state"],"unsupported_install");
+        assert_eq!(run(&config,None,current,Some(Format::Msi)).unwrap()["update_state"],"not_configured");
+        assert_eq!(run(&config,None,current,None).unwrap()["update_state"],"unsupported_install");
         let k=key();
         let feed=d.path().join("signed.json");
         let mut settings=toml::Table::new();
@@ -325,21 +379,21 @@ mod tests {
         let payload=b"fixture-only-not-a-real-msi";
         for (version, result) in [("0.2.0","feed_is_older"),("0.2.1","current"),("0.2.2","available")] {
             fs::write(&feed,envelope(doc(version,payload),&k)).unwrap();
-            assert_eq!(run(&config,None,current,true).unwrap()["update_state"],result);
+            assert_eq!(run(&config,None,current,Some(Format::Msi)).unwrap()["update_state"],result);
         }
         let installer=d.path().join("relay-rs-0.2.2-windows-x64-desktop-preview.msi");
         fs::write(&installer,payload).unwrap();
-        assert_eq!(run(&config,Some(&installer),current,true).unwrap()["update_state"],"verified");
+        assert_eq!(run(&config,Some(&installer),current,Some(Format::Msi)).unwrap()["update_state"],"verified");
         let staged=d.path().join("verified-updates").join(installer.file_name().unwrap());
         assert_eq!(fs::read(&staged).unwrap(),payload);
-        assert_eq!(run(&config,Some(&installer),current,true).unwrap()["update_state"],"verified");
+        assert_eq!(run(&config,Some(&installer),current,Some(Format::Msi)).unwrap()["update_state"],"verified");
         fs::write(&staged,b"no overwrite").unwrap();
-        assert!(run(&config,Some(&installer),current,true).is_err());
+        assert!(run(&config,Some(&installer),current,Some(Format::Msi)).is_err());
         assert_eq!(fs::read(&staged).unwrap(),b"no overwrite");
         let mut edited=payload.to_vec();
         edited[0]^=1;
         fs::write(&installer,edited).unwrap();
-        assert!(run(&config,Some(&installer),current,true).is_err());
+        assert!(run(&config,Some(&installer),current,Some(Format::Msi)).is_err());
         assert_eq!(fs::read(&config).unwrap(),before);
     }
 }

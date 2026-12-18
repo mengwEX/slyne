@@ -35,6 +35,14 @@ enum Phase {
     Failed,
 }
 
+fn installer_name(version: &str) -> String {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        format!("relay-rs-{version}-linux-amd64-desktop-preview.deb")
+    } else {
+        format!("relay-rs-{version}-windows-x64-desktop-preview.msi")
+    }
+}
+
 fn version(s: &str) -> Option<(u8, u8, u16)> {
     let p: Vec<_> = s.split('.').collect();
     if p.len() != 3
@@ -69,7 +77,7 @@ fn receipt(op: Op, previous: Option<&str>, r: &Reply) -> Option<(Phase, Option<S
             if v > installed && previous == w.available_version.as_deref() =>
         {
             let offered = w.available_version.as_deref()?;
-            let name = format!("relay-rs-{offered}-windows-x64-desktop-preview.msi");
+            let name = installer_name(offered);
             let mut parts = w.staged_installer.as_deref()?.rsplit(['/', '\\']);
             if parts.next()? != name || parts.next()? != "verified-updates" {
                 return None;
@@ -136,7 +144,7 @@ pub(super) fn view(s: &State, t: Tone) -> El {
     let note = match s.updater.state {
         None => "Check your trusted preview feed. Installing an update is always manual.",
         Some(Phase::Unsupported) => {
-            "Verified staging is available only for the Windows x64 preview."
+            "This installation does not support verified staging."
         }
         Some(Phase::Unconfigured) => {
             "No trusted update feed configured. No network request was made."
@@ -166,7 +174,7 @@ pub(super) fn view(s: &State, t: Tone) -> El {
         );
     if let Some(version) = &s.updater.available {
         let hint = if s.updater.state == Some(Phase::Verified) {
-            format!("verified-updates/relay-rs-{version}-windows-x64-desktop-preview.msi")
+            format!("verified-updates/{}", installer_name(version))
         } else {
             format!("{} {version}", t.lang.text("Feed version"))
         };
@@ -218,7 +226,7 @@ mod tests {
             format!("{}.0.0", major.checked_add(1).unwrap())
         };
         let installer =
-            format!(r"C:\Private\verified-updates\relay-rs-{offered}-windows-x64-desktop-preview.msi");
+            format!("private/verified-updates/{}", installer_name(&offered));
         let mut model = Model::default();
         model.finish(
             Op::Check,
