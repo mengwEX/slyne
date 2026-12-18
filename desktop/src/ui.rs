@@ -39,6 +39,23 @@ impl Tone {
     fn system<S>(cx: &Cx<S>) -> Self {
         Self::new(cx.system_dark(), Locale::preferred(cx.system_languages()))
     }
+    pub(super) fn font(self, mut style: TextStyle) -> TextStyle {
+        if cfg!(target_os = "windows") && style.family == rune::Family::Sans {
+            // Use one UI family for the localized text and the Latin it contains.
+            // Keep the default fallback for other scripts. Explicit Malgun Gothic
+            // avoids missing Hangul in mixed Han labels with Rune's named-family path.
+            let families = match self.lang {
+                Locale::SimplifiedChinese => "Microsoft YaHei UI, Segoe UI, Inter, Malgun Gothic",
+                Locale::English => "Segoe UI, Inter",
+            };
+            style.family = rune::Family::Named(families);
+            // The Windows Chinese UI family has regular and bold, not medium or
+            // semibold. Use the same two weights for headings and body in both scripts.
+            style.weight = if style.weight < 550. { 400. } else { 700. };
+        }
+        style
+    }
+
     fn new(dark: bool, lang: Locale) -> Self {
         let c = Color::srgba;
         if dark {
@@ -72,11 +89,11 @@ impl Tone {
         }
     }
 }
-fn txt(s: impl Into<String>, style: TextStyle, c: Color) -> El {
-    text(s.into()).font(style).color(c)
+fn txt(t: Tone, s: impl Into<String>, style: TextStyle, c: Color) -> El {
+    text(s.into()).font(t.font(style)).color(c)
 }
 fn copy(t: Tone, source: &str, style: TextStyle, c: Color) -> El {
-    txt(t.lang.text(source), style, c)
+    txt(t, t.lang.text(source), style, c)
 }
 fn line(t: Tone) -> El {
     el().w_full().h(1.).fill(t.edge)
@@ -131,7 +148,7 @@ pub(super) fn button(
     if let Some(i) = icon {
         btn = btn.child(glyph(i, 15., fg));
     }
-    btn = btn.child(txt(label, EMPH, fg));
+    btn = btn.child(txt(t, label, EMPH, fg));
     if enabled {
         btn.hover(if is_primary { t.muted } else { t.hover })
             .on_press(f)
@@ -207,7 +224,7 @@ fn nav_item(
         .hover(t.hover)
         .child(glyph(icon, 18., if current { t.accent } else { t.muted }));
     if !compact {
-        item = item.child(txt(label, EMPH, if current { t.ink } else { t.muted }));
+        item = item.child(txt(t, label, EMPH, if current { t.ink } else { t.muted }));
     } else {
         item = item.help(label.to_owned());
     }
@@ -389,7 +406,7 @@ fn legacy_sources(s: &State, t: Tone) -> El {
     right = right
         .child(copy(t, "Subscription URL or local file", EMPH, t.ink))
         .child(
-            secret_input(&s.subscription, BODY)
+            secret_input(&s.subscription, t.font(BODY))
                 .key("subscription")
                 .label(t.lang.text("Subscription URL or local file path"))
                 .color(t.ink)
@@ -453,7 +470,7 @@ fn plan_section(
             .center_y()
             .gap(7.)
             .child(copy(t, "Remaining", SMALL, t.muted))
-            .child(txt(remain, EMPH, t.ink).grow(1.))
+            .child(txt(t, remain, EMPH, t.ink).grow(1.))
             .child(toggle),
     );
     if open {
@@ -464,7 +481,7 @@ fn plan_section(
                 .center_y()
                 .gap(7.)
                 .child(copy(t, k, SMALL, t.muted).w(95.))
-                .child(txt(value, BODY, t.ink).grow(1.).min_w(0.).wrap())
+                .child(txt(t, value, BODY, t.ink).grow(1.).min_w(0.).wrap())
         };
         let verified = plan.verified();
         area = area
@@ -563,7 +580,7 @@ fn rules(s: &State, t: Tone) -> El {
                 .center_y()
                 .child(glyph(Icon::Search, 18., t.muted))
                 .child(
-                    text_input(&s.search, BODY)
+                    text_input(&s.search, t.font(BODY))
                         .key("app-search")
                         .label(t.lang.text("Search applications"))
                         .color(t.ink)
@@ -695,7 +712,7 @@ fn app_row(s: &State, t: Tone, a: &Application) -> El {
         .center_y()
         .radius(7.)
         .child(icon_tile(app_icon(&name), 30., t, false))
-        .child(txt(name, EMPH, t.ink).min_w(0.).grow(1.).truncate_fade())
+        .child(txt(t, name, EMPH, t.ink).min_w(0.).grow(1.).truncate_fade())
         .child(copy(
             t,
             if a.running { "Running" } else { "Not running" },
@@ -862,12 +879,12 @@ fn activity(s: &State, t: Tone) -> El {
                     .child(copy(t, route, EMPH, t.ink).grow(1.).min_w(0.))
                     .child(copy(t, rule, BODY, t.muted).grow(1.).min_w(0.))
                     .child(
-                        txt(telemetry::bytes(connection.upload_bytes), BODY, t.ink)
+                        txt(t, telemetry::bytes(connection.upload_bytes), BODY, t.ink)
                             .grow(1.)
                             .min_w(0.),
                     )
                     .child(
-                        txt(telemetry::bytes(connection.download_bytes), BODY, t.ink)
+                        txt(t, telemetry::bytes(connection.download_bytes), BODY, t.ink)
                             .grow(1.)
                             .min_w(0.),
                     ),
@@ -881,7 +898,7 @@ fn activity(s: &State, t: Tone) -> El {
             .filter(|count| *count > traffic.connections.len())
         {
             let cap = format!("{} / {count}", traffic.connections.len());
-            table = table.child(txt(cap, SMALL, t.muted));
+            table = table.child(txt(t, cap, SMALL, t.muted));
         }
         top.child(table)
     }
@@ -1028,6 +1045,65 @@ mod tests {
         rt.click("node-filter-menu");
         assert!(rt.state.node_filter_open);
         assert!(rt.find("source-filter-options").is_some());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_typography_follows_locale_without_changing_requested_sizes() {
+        for (locale, family) in [
+            (Locale::English, "Segoe UI, Inter"),
+            (
+                Locale::SimplifiedChinese,
+                "Microsoft YaHei UI, Segoe UI, Inter, Malgun Gothic",
+            ),
+        ] {
+            let tone = Tone::new(false, locale);
+            for (style, weight) in [(SMALL, 400.), (BODY, 400.), (EMPH, 700.), (H1, 700.)] {
+                let actual = tone.font(style);
+                assert_eq!(actual.family, rune::Family::Named(family));
+                assert_eq!(actual.weight, weight);
+                assert_eq!(actual.size, style.size);
+                assert_eq!(actual.line_px(), style.line_px());
+            }
+            assert_eq!(tone.font(BODY.mono()), BODY.mono());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn installed_windows_fonts_render_mixed_script_node_names() {
+        let Some(windows) = std::env::var_os("WINDIR") else {
+            return;
+        };
+        let fonts = std::path::PathBuf::from(windows).join("Fonts");
+        // Some minimal Windows images don't include the optional East Asian faces.
+        if !["msyh.ttc", "msyhbd.ttc", "malgun.ttf", "malgunbd.ttf"]
+            .iter()
+            .all(|face| fonts.join(face).is_file())
+        {
+            return;
+        }
+        let mut shaper =
+            rune::text::TextSystem::with_config(rune::text::FontConfig::new().language("zh-Hans"));
+        if !shaper.system_fonts_allowed() {
+            return;
+        }
+        let tone = Tone::new(false, Locale::SimplifiedChinese);
+        for style in [BODY, H1] {
+            let layout = shaper.layout_rich(
+                "Slyne 节点 · Zürich · 香港 台灣 한글",
+                &[],
+                tone.font(style),
+                1.25,
+                None,
+            );
+            let mut glyphs = layout
+                .lines()
+                .flat_map(|line| line.glyph_runs())
+                .flat_map(|run| run.glyphs());
+            assert!(glyphs.next().is_some_and(|glyph| glyph.id != 0));
+            assert!(glyphs.all(|glyph| glyph.id != 0));
+        }
     }
 
     #[test]

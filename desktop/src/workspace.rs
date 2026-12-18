@@ -86,7 +86,7 @@ pub(super) fn context(s: &State, t: Tone) -> El {
                 .focus_ring(2., 0., t.accent)
                 .hover(t.hover)
                 .radius(4.)
-                .child(txt(current, EMPH, t.ink))
+                .child(txt(t, current, EMPH, t.ink))
                 .child(glyph(Icon::Arrow, 15., t.muted))
                 .on_press(|s: &mut State| s.open_screen(Screen::Nodes)),
         )
@@ -139,7 +139,7 @@ fn source_form(s: &State, t: Tone) -> El {
             .wrap(),
         )
         .child(
-            text_input(&s.source_label, BODY)
+            text_input(&s.source_label, t.font(BODY))
                 .key("source-label")
                 .label(t.lang.text("Source name"))
                 .color(t.ink)
@@ -274,14 +274,14 @@ pub(super) fn source_workspace(s: &State, t: Tone, sources: &[Source], compact: 
                     .center_y()
                     .child(glyph(Icon::Sources, 17., t.muted))
                     .child(
-                        txt(display_label(&src.label, 36), EMPH, t.ink)
+                        txt(t, display_label(&src.label, 36), EMPH, t.ink)
                             .min_w(0.)
                             .wrap(),
                     ),
             )
-            .child(txt(count, BODY, t.ink).grow(1.).min_w(0.));
+            .child(txt(t, count, BODY, t.ink).grow(1.).min_w(0.));
         if !compact {
-            r = r.child(txt(expires, BODY, t.muted).grow(1.).min_w(0.));
+            r = r.child(txt(t, expires, BODY, t.muted).grow(1.).min_w(0.));
         }
         out = out.child(
             r.child(glyph(
@@ -383,7 +383,7 @@ fn running_exit(s: &State, t: Tone) -> El {
             .child(glyph(Icon::Cable, 16., if active { t.accent } else { t.muted }))
             .child(col().grow(1.).min_w(0.).gap(2.)
                 .child(copy(t, "Running exit · local listener", SMALL, t.muted))
-                .child(txt(detail, EMPH, t.ink).wrap()))
+                .child(txt(t, detail, EMPH, t.ink).wrap()))
             .child(button("check-running-exit", "Check", Some(Icon::Sync), t, s.ready(), false,
                 |s, _| s.refresh_running_exit())));
     if let Some(information) = information {
@@ -424,7 +424,7 @@ pub(super) fn nodes(s: &State, t: Tone) -> El {
     }
     out = out.child(running_exit(s, t));
     if let Some(notice) = source_notice(s, t) {
-        out = out.child(txt(notice, EMPH, t.muted));
+        out = out.child(txt(t, notice, EMPH, t.muted));
     }
     out = out.child(
         row()
@@ -433,7 +433,7 @@ pub(super) fn nodes(s: &State, t: Tone) -> El {
             .center_y()
             .child(glyph(Icon::Search, 17., t.muted))
             .child(
-                text_input(&s.node_search, BODY)
+                text_input(&s.node_search, t.font(BODY))
                     .key("node-search")
                     .label(t.lang.text("Find a node or source"))
                     .placeholder(t.lang.text("Find a node or source"), t.muted)
@@ -475,7 +475,7 @@ pub(super) fn nodes(s: &State, t: Tone) -> El {
                 .role("button")
                 .label(t.lang.text("Filter by source"))
                 .hover(t.hover)
-                .child(txt(text_label, EMPH, t.ink))
+                .child(txt(t, text_label, EMPH, t.ink))
                 .child(glyph(Icon::Down, 14., t.muted))
                 .on_press(|s: &mut State| s.node_filter_open = !s.node_filter_open),
         );
@@ -528,7 +528,7 @@ pub(super) fn nodes(s: &State, t: Tone) -> El {
                     .focusable(true)
                     .focus_ring(2., 0., t.accent)
                     .hover(t.hover)
-                    .child(txt(display_label(&src.label, 48), BODY, t.ink))
+                    .child(txt(t, display_label(&src.label, 48), BODY, t.ink))
                     .on_press(move |s: &mut State| {
                         s.node_filter = Some(id.clone());
                         s.node_filter_open = false;
@@ -596,13 +596,13 @@ pub(super) fn nodes(s: &State, t: Tone) -> El {
                                 if picked { t.accent } else { t.muted },
                             ))
                             .child(
-                                txt(display_label(&n.label, 55), EMPH, t.ink)
+                                txt(t, display_label(&n.label, 55), EMPH, t.ink)
                                     .min_w(0.)
                                     .wrap(),
                             ),
                     )
                     .child(
-                        txt(display_label(&src.label, 35), BODY, t.muted)
+                        txt(t, display_label(&src.label, 35), BODY, t.muted)
                             .grow(1.)
                             .min_w(0.),
                     )
@@ -741,7 +741,7 @@ pub(super) fn overview(s: &State, t: Tone, width: f32) -> El {
             row()
                 .center_y()
                 .gap(9.)
-                .child(txt(notice, EMPH, t.muted).grow(1.))
+                .child(txt(t, notice, EMPH, t.muted).grow(1.))
                 .child(button(
                     "change-exit",
                     "Choose an exit",
@@ -770,7 +770,7 @@ pub(super) fn overview(s: &State, t: Tone, width: f32) -> El {
                     col()
                         .gap(3.)
                         .child(copy(t, label, SMALL, t.muted))
-                        .child(txt(format!("{}/s", telemetry::bytes(value)), RATE, t.ink)),
+                        .child(txt(t, format!("{}/s", telemetry::bytes(value)), RATE, t.ink)),
                 )
         };
         out = out

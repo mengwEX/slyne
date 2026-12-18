@@ -150,7 +150,7 @@ pub fn result(s: &mut State, op: Operation, result: Result<&Reply, &'static str>
     }
 }
 fn address(s: &State, t: Tone) -> El {
-    secret_input(&s.subscription, BODY)
+    secret_input(&s.subscription, t.font(BODY))
         .key("source-address")
         .label(t.lang.text("Private HTTPS subscription address"))
         .color(t.ink)

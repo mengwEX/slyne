@@ -155,12 +155,12 @@ pub(super) fn view(s: &State, t: Tone) -> El {
                 t.lang.text("Installed version"),
                 env!("CARGO_PKG_VERSION")
             ))
-            .font(TextStyle::new(15., 630.))
+            .font(t.font(TextStyle::new(15., 630.)))
             .color(t.ink),
         )
         .child(
             text(t.lang.text(note))
-                .font(TextStyle::new(13., 450.))
+                .font(t.font(TextStyle::new(13., 450.)))
                 .color(t.muted)
                 .wrap(),
         );
@@ -172,7 +172,7 @@ pub(super) fn view(s: &State, t: Tone) -> El {
         };
         list = list.child(
             text(hint)
-                .font(TextStyle::new(13., 540.))
+                .font(t.font(TextStyle::new(13., 540.)))
                 .color(t.ink)
                 .wrap(),
         );

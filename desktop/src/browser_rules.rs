@@ -332,7 +332,7 @@ fn field(
     label: &str,
     get: impl Fn(&mut State) -> &mut rune::TextEdit + 'static,
 ) -> El {
-    text_input(edit, BODY)
+    text_input(edit, t.font(BODY))
         .key(key.to_owned())
         .h(35.)
         .grow(1.)
@@ -613,7 +613,7 @@ pub fn view(s: &State, t: Tone) -> El {
                     .focusable(ready && !pending)
                     .focus_ring(2., 0., t.accent)
                     .label(p.id.clone())
-                    .child(txt(p.id.clone(), EMPH, t.ink))
+                    .child(txt(t, p.id.clone(), EMPH, t.ink))
                     .on_press(move |s: &mut State| {
                         if !s.browser.pending() && !s.busy {
                             s.browser.select(Some(&p));
@@ -629,7 +629,7 @@ pub fn view(s: &State, t: Tone) -> El {
         .gap(8.)
         .center_y();
     if saved {
-        info = info.child(txt(b.draft_id.text.clone(), H2, t.ink).grow(1.).min_w(0.));
+        info = info.child(txt(t, b.draft_id.text.clone(), H2, t.ink).grow(1.).min_w(0.));
     } else {
         info = info.child(field(&b.draft_id, t, "browser-id", "Profile ID", |s| {
             &mut s.browser.draft_id
@@ -755,7 +755,7 @@ pub fn view(s: &State, t: Tone) -> El {
                         .grow(1.)
                         .min_w(0.)
                         .gap(2.)
-                        .child(txt(r.domain.clone(), EMPH, t.ink).wrap())
+                        .child(txt(t, r.domain.clone(), EMPH, t.ink).wrap())
                         .child(copy(t, kind, SMALL, t.muted)),
                 )
                 .child(copy(t, route, EMPH, t.ink))
@@ -802,6 +802,7 @@ pub fn view(s: &State, t: Tone) -> El {
                     |s, _| s.browser.page = s.browser.page.saturating_sub(1),
                 ))
                 .child(txt(
+                        t,
                     format!("{} / {}", b.page + 1, b.rows.len().div_ceil(LIMIT)),
                     SMALL,
                     t.muted,
@@ -872,7 +873,7 @@ pub fn view(s: &State, t: Tone) -> El {
                     .center_y()
                     .child(copy(t, "Preview, not live", SMALL, t.muted))
                     .child(
-                        txt(matched.as_deref().unwrap_or(host), BODY, t.ink)
+                        txt(t, matched.as_deref().unwrap_or(host), BODY, t.ink)
                             .grow(1.)
                             .min_w(0.)
                             .wrap(),
