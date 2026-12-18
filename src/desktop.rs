@@ -20,6 +20,8 @@ pub enum Action {
     UpdateCheck,
     /// Stage a verified installer selected by the user. Reads {"path":"..."} from stdin.
     UpdateStage,
+    /// Download this exact update offer over trusted HTTPS. Reads {"offer":"..."} from stdin; never installs.
+    UpdateDownload,
     Stop,
     Apps,
     /// Change app selection. Reads {"path":"...","enabled":true} from stdin.
@@ -63,6 +65,10 @@ struct Selection {
 struct Installer {
     path: PathBuf,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Download { offer: String }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -182,6 +188,10 @@ fn status(path: &Path) -> Result<Value> {
 fn run(action: Action, path: &Path) -> Result<Value> {
     match action {
         Action::UpdateCheck => crate::update::execute(path, None),
+        Action::UpdateDownload => {
+            let input: Download = read_input()?;
+            crate::update::execute_download(path, &input.offer)
+        }
         Action::UpdateStage => {
             let input: Installer = read_input()?;
             crate::update::execute(path, Some(&input.path))

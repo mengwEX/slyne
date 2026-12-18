@@ -312,6 +312,8 @@ impl Locale {
             }
             "Feed version" => "更新源版本",
             "Check for updates" => "检查更新",
+            "Download and verify" => "下载并验证",
+            "A newer version is available. Download it to verify before installing." => "有新版本。可先下载并验证，安装由你手动完成。",
             "Verify installer" => "验证安装包",
             "Updates" => "更新",
             "Installed version" => "已安装版本",

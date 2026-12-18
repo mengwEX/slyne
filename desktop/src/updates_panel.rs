@@ -10,6 +10,7 @@ use serde::Deserialize;
 pub(super) enum Op {
     Check,
     Stage,
+    Download,
 }
 #[derive(Default, Debug, Deserialize)]
 pub(crate) struct Wire {
@@ -18,11 +19,14 @@ pub(crate) struct Wire {
     available_version: Option<String>,
     staged_installer: Option<String>,
     auto_install: Option<bool>,
+    download_offer: Option<String>,
 }
 #[derive(Default)]
 pub(super) struct Model {
     state: Option<Phase>,
     available: Option<String>,
+    offer: Option<String>,
+    staged: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase {
@@ -53,6 +57,11 @@ fn receipt(op: Op, previous: Option<&str>, r: &Reply) -> Option<(Phase, Option<S
     if !r.ok || r.schema != Some(1) || w.auto_install != Some(false) {
         return None;
     }
+    if let Some(id)=&w.download_offer {
+        if id.len()!=64 || !id.bytes().all(|b|b.is_ascii_hexdigit()) || op==Op::Stage {
+            return None;
+        }
+    }
     let current = w.current_version.as_deref()?;
     if current != env!("CARGO_PKG_VERSION") {
         return None;
@@ -65,7 +74,7 @@ fn receipt(op: Op, previous: Option<&str>, r: &Reply) -> Option<(Phase, Option<S
         (Op::Check, "current", Some(Some(v))) if v == installed => Phase::Current,
         (Op::Check, "feed_is_older", Some(Some(v))) if v < installed => Phase::Older,
         (Op::Check, "available", Some(Some(v))) if v > installed => Phase::Available,
-        (Op::Stage, "verified", Some(Some(v)))
+        (Op::Stage | Op::Download, "verified", Some(Some(v)))
             if v > installed && previous == w.available_version.as_deref() =>
         {
             let offered = w.available_version.as_deref()?;
@@ -78,6 +87,7 @@ fn receipt(op: Op, previous: Option<&str>, r: &Reply) -> Option<(Phase, Option<S
         }
         _ => return None,
     };
+    if phase!=Phase::Available && op!=Op::Download && w.download_offer.is_some() {return None;}
     if phase != Phase::Verified && w.staged_installer.is_some() {
         return None;
     }
@@ -92,14 +102,28 @@ impl Model {
         op: Op,
         response: Result<&Reply, &'static str>,
     ) -> &'static str {
+        let reply=response.ok();
+        let matches=op!=Op::Download || self.offer.as_ref().is_some_and(|id|
+            reply.and_then(|r|r.updater_wire.download_offer.as_ref())==Some(id));
         let verified = response
             .ok()
-            .and_then(|r| receipt(op, self.available.as_deref(), r));
+            .and_then(|r| receipt(op, self.available.as_deref(), r)).filter(|_| matches);
         (self.state, self.available) = match verified {
             Some((state, available)) => (Some(state), available),
             None => (Some(Phase::Failed), None),
         };
+        self.offer=if self.can_stage() {reply.and_then(|r|r.updater_wire.download_offer.clone())} else {None};
+        self.staged=if self.state==Some(Phase::Verified) {reply.and_then(|r|r.updater_wire.staged_installer.clone())} else {None};
         ""
+    }
+}
+fn download(s:&mut State, _tx:&mut Tx) {
+    if !s.ready() || !s.updater.can_stage() {return;}
+    if let Some(id)=s.updater.offer.as_deref() {
+        match Call::json("update-download",serde_json::json!({"offer":id})) {
+            Ok(call)=>s.dispatch(Job::Update(Op::Download),call),
+            Err(err)=>s.message=err,
+        }
     }
 }
 fn choose(s: &mut State, tx: &mut Tx) {
@@ -143,6 +167,7 @@ pub(super) fn view(s: &State, t: Tone) -> El {
         }
         Some(Phase::Current) => "This version matches the trusted feed.",
         Some(Phase::Older) => "The trusted feed is older. No downgrade is offered.",
+        Some(Phase::Available) if s.updater.offer.is_some() => "A newer version is available. Download it to verify before installing.",
         Some(Phase::Available) => "A newer version is available. Choose its installer to verify.",
         Some(Phase::Verified) => "Installer verified and staged. Open it yourself to install.",
         Some(Phase::Failed) => "Could not verify the update. Nothing was installed.",
@@ -166,7 +191,7 @@ pub(super) fn view(s: &State, t: Tone) -> El {
         );
     if let Some(version) = &s.updater.available {
         let hint = if s.updater.state == Some(Phase::Verified) {
-            format!("verified-updates/relay-rs-{version}-windows-x64-desktop-preview.msi")
+            s.updater.staged.clone().unwrap_or_default()
         } else {
             format!("{} {version}", t.lang.text("Feed version"))
         };
@@ -188,6 +213,10 @@ pub(super) fn view(s: &State, t: Tone) -> El {
     );
     list = list.child(check);
     if s.updater.can_stage() {
+        if s.updater.offer.is_some() {
+            list=list.child(ui::button("download-update","Download and verify",
+                Some(Icon::Down), t, s.ready(), false, download));
+        }
         list = list.child(ui::button(
             "stage-update",
             "Verify installer",
@@ -235,6 +264,18 @@ mod tests {
         model.finish(Op::Stage, Ok(&r));
         assert_eq!(model.state, Some(Phase::Verified));
         assert!(!model.can_stage());
+    }
+    #[test]
+    fn downloads_require_the_offered_identity_and_matching_receipt() {
+        let id="b".repeat(64); let wrong="c".repeat(64);
+        let v="254.255.65535";
+        let path=format!(r"C:\Private\verified-updates\relay-rs-{v}-windows-x64-desktop-preview.msi");
+        let mut offer=response("available",Some(v),None,false); offer.updater_wire.download_offer=Some(id.clone());
+        let mut m=Model::default(); m.finish(Op::Check,Ok(&offer)); assert_eq!(m.offer.as_deref(),Some(id.as_str()));
+        let mut stage=response("verified",Some(v),Some(&path),false); stage.updater_wire.download_offer=Some(wrong);
+        m.finish(Op::Download,Ok(&stage)); assert_eq!(m.state,Some(Phase::Failed)); assert!(m.staged.is_none());
+        m.finish(Op::Check,Ok(&offer)); stage.updater_wire.download_offer=Some(id);
+        m.finish(Op::Download,Ok(&stage)); assert_eq!(m.state,Some(Phase::Verified)); assert_eq!(m.staged,Some(path));
     }
     #[test]
     fn reject_unknown_unsafe_or_inconsistent_update_shapes() {

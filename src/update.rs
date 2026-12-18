@@ -1,5 +1,7 @@
 //! Opt-in, signed manifest verification for the installed Windows desktop preview.
-//! The updater never spawns an installer, downloads an installer, or edits settings.
+//! Downloads are opt-in, verified and never executed. No settings are edited.
+#[path = "update_msi.rs"]
+mod msi;
 
 use anyhow::{Context, Result, bail, ensure};
 use ring::{digest, signature};
@@ -46,6 +48,9 @@ impl std::fmt::Display for Version {
 struct Trust {
     manifest: String,
     publisher_public_key: String,
+    // Optional public CA certificate for this operator-configured origin only.
+    // This does not turn off TLS verification or change system trust.
+    tls_ca_pem: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -123,26 +128,54 @@ fn local_path(path: &Path) -> bool {
     }
 }
 
-fn manifest(source: &str) -> Result<Vec<u8>> {
-    if source.starts_with("https://") {
-        let url = reqwest::Url::parse(source).map_err(|_| anyhow::anyhow!("invalid_update_feed"))?;
-        ensure!(url.scheme() == "https" && url.host().is_some() && url.username().is_empty()
-            && url.password().is_none() && url.query().is_none() && url.fragment().is_none(),
-            "invalid_update_feed");
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .https_only(true)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build().map_err(|_| anyhow::anyhow!("update_feed_unavailable"))?;
-        let response = client.get(url).send().map_err(|_| anyhow::anyhow!("update_feed_unavailable"))?;
-        ensure!(response.status().is_success(), "update_feed_unavailable");
-        read_metadata(response)
-    } else {
-        let path = Path::new(source);
-        ensure!(local_path(path), "invalid_update_feed");
-        read_metadata(File::open(path).map_err(|_| anyhow::anyhow!("update_feed_unavailable"))?)
+fn feed_url(source: &str) -> Result<reqwest::Url> {
+    let url = reqwest::Url::parse(source).map_err(|_| anyhow::anyhow!("invalid_update_feed"))?;
+    ensure!(source.starts_with("https://") && !source.bytes().any(|b| b.is_ascii_control() || b == 92u8)
+        && url.scheme() == "https" && url.host().is_some() && url.username().is_empty()
+        && url.password().is_none() && url.query().is_none() && url.fragment().is_none()
+        && !url.path().ends_with('/'), "invalid_update_feed");
+    Ok(url)
+}
+fn http(trust: &Trust) -> Result<reqwest::blocking::Client> {
+    let mut builder=reqwest::blocking::Client::builder().https_only(true).no_proxy()
+        .connect_timeout(Duration::from_secs(8)).redirect(reqwest::redirect::Policy::none());
+    if let Some(pem)=trust.tls_ca_pem.as_deref() {
+        ensure!(pem.len()<=16384 && pem.trim().starts_with("-----BEGIN CERTIFICATE-----")
+            && pem.trim().ends_with("-----END CERTIFICATE-----")
+            && pem.matches("-----BEGIN CERTIFICATE-----").count()==1
+            && !pem.contains("PRIVATE KEY"), "invalid_update_tls_ca");
+        let cert=reqwest::Certificate::from_pem(pem.as_bytes()).map_err(|_|anyhow::anyhow!("invalid_update_tls_ca"))?;
+        builder=builder.tls_built_in_root_certs(false).add_root_certificate(cert);
     }
+    builder.build().map_err(|_|anyhow::anyhow!("update_feed_unavailable"))
+}
+fn get(client:&reqwest::blocking::Client, url:reqwest::Url, timeout:u64) ->Result<reqwest::blocking::Response> {
+    let response=client.get(url).header(reqwest::header::ACCEPT_ENCODING,"identity")
+        .timeout(Duration::from_secs(timeout)).send().map_err(|_|anyhow::anyhow!("update_feed_unavailable"))?;
+    ensure!(response.status()==reqwest::StatusCode::OK
+        && !response.headers().contains_key(reqwest::header::CONTENT_RANGE)
+        && response.headers().get(reqwest::header::CONTENT_ENCODING).is_none_or(|v|v.as_bytes()==b"identity"),
+        "update_feed_unavailable");
+    Ok(response)
+}
+fn manifest(trust:&Trust) ->Result<(Vec<u8>,Option<(reqwest::blocking::Client,reqwest::Url)>)> {
+    if trust.manifest.starts_with("https://") {
+        let url=feed_url(&trust.manifest)?; let client=http(trust)?;
+        let response=get(&client,url.clone(),10)?;
+        Ok((read_metadata(response)?,Some((client,url))))
+    } else {
+        let path=Path::new(&trust.manifest);
+        ensure!(local_path(path) && trust.tls_ca_pem.is_none(), "invalid_update_feed");
+        Ok((read_metadata(File::open(path).map_err(|_|anyhow::anyhow!("update_feed_unavailable"))?)?,None))
+    }
+}
+fn offer(trust:&Trust,key:&[u8;32],envelope:&[u8]) ->String {
+    let mut h=digest::Context::new(&digest::SHA256);
+    h.update(b"slyne-signed-download-v1"); h.update(key);
+    for blob in [trust.manifest.as_bytes(),trust.tls_ca_pem.as_deref().unwrap_or("").as_bytes(),envelope] {
+        h.update(&(blob.len() as u64).to_be_bytes()); h.update(blob);
+    }
+    h.finish().as_ref().iter().map(|b|format!("{b:02x}")).collect()
 }
 
 fn validate(bytes: &[u8], public_key: &[u8; 32]) -> Result<Candidate> {
@@ -171,7 +204,7 @@ fn validate(bytes: &[u8], public_key: &[u8; 32]) -> Result<Candidate> {
     })
 }
 
-fn verified_copy(mut src: File, mut dst: impl Write, expected: &Candidate) -> Result<()> {
+fn verified_copy(mut src: impl Read, mut dst: impl Write, expected: &Candidate) -> Result<()> {
     let mut checksum = digest::Context::new(&digest::SHA256);
     let mut chunk = [0_u8; 32 * 1024];
     let mut remaining = expected.size;
@@ -214,6 +247,57 @@ fn stage(source: &Path, cache: &Path, candidate: &Candidate) -> Result<PathBuf> 
     Ok(target)
 }
 
+fn not_link(m:&fs::Metadata)->bool {
+    if m.file_type().is_symlink(){return false;}
+    #[cfg(windows)] { use std::os::windows::fs::MetadataExt; if m.file_attributes() & 0x400 != 0 {return false;} }
+    true
+}
+fn download(client:&reqwest::blocking::Client,url:&reqwest::Url,parent:&Path,c:&Candidate)->Result<PathBuf>{
+    // Filename is canonical, ASCII and signed; no absolute or relative URL is accepted from the feed.
+    let target=url.join(&c.file_name).map_err(|_|anyhow::anyhow!("invalid_installer_filename"))?;
+    ensure!(target.origin()==url.origin(), "wrong_installer_origin");
+    let response=get(client,target,120)?;
+    ensure!(response.content_length().is_none_or(|n| n==c.size), "installer_size_mismatch");
+    // Untrusted bytes live outside verified-updates. Temporary files are removed on every error.
+    let mut file=tempfile::Builder::new().prefix(".slyne-download-").suffix(".msi").tempfile_in(parent)
+        .map_err(|_|anyhow::anyhow!("installer_stage_failed"))?;
+    verified_copy(response,&mut file,c)?;
+    file.as_file().sync_all().map_err(|_|anyhow::anyhow!("installer_stage_failed"))?;
+    // Windows Installer requires a path without an open writer. Re-open read-only
+    // and prohibit writes while verifying the final bytes and publishing the name.
+    let file=file.into_temp_path();
+    let mut options=fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)] {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0x01 | 0x04); // FILE_SHARE_READ | FILE_SHARE_DELETE
+    }
+    let guard=options.open(&file).map_err(|_|anyhow::anyhow!("installer_stage_failed"))?;
+    verified_copy(&guard,io::sink(),c)?;
+    msi::inspect(&file,&c.version.to_string(),UPGRADE_CODE)?;
+    let cache=parent.join("verified-updates");
+    match fs::create_dir(&cache) {
+        Ok(())=>(),
+        Err(e) if e.kind()==io::ErrorKind::AlreadyExists => (),
+        Err(_)=>bail!("installer_stage_failed"),
+    }
+    let m=fs::symlink_metadata(&cache).map_err(|_|anyhow::anyhow!("installer_stage_failed"))?;
+    ensure!(not_link(&m) && m.is_dir(),"unsafe_installer_stage");
+    let target=cache.join(&c.file_name);
+    match file.persist_noclobber(&target) {
+        Ok(_)=>(),
+        Err(e) if e.error.kind()==io::ErrorKind::AlreadyExists => {
+            let m=fs::symlink_metadata(&target).map_err(|_|anyhow::anyhow!("installer_stage_failed"))?;
+            ensure!(not_link(&m) && m.is_file() && m.len()==c.size,"unsafe_installer_stage");
+            let f=File::open(&target).map_err(|_|anyhow::anyhow!("installer_stage_failed"))?;
+            verified_copy(f,io::sink(),c)?;
+            msi::inspect(&target,&c.version.to_string(),UPGRADE_CODE)?;
+        }
+        Err(_)=>bail!("installer_stage_failed"),
+    }
+    Ok(target)
+}
+
 fn report(state: &str, current: Version, available: Option<Version>, staged: Option<PathBuf>) -> Value {
     json!({
         "schema": 1, "ok": true, "update_state": state,
@@ -224,7 +308,12 @@ fn report(state: &str, current: Version, available: Option<Version>, staged: Opt
     })
 }
 
+#[cfg(test)]
 fn run(config: &Path, selected: Option<&Path>, current: Version, supported: bool) -> Result<Value> {
+    run_inner(config,selected,None,current,supported)
+}
+fn run_inner(config:&Path, selected:Option<&Path>, requested:Option<&str>, current:Version, supported:bool) ->Result<Value> {
+    if let Some(id)=requested {ensure!(decode_hex::<32>(id).is_some(), "invalid_download_offer");}
     if !supported {
         return Ok(report("unsupported_install", current, None, None));
     }
@@ -233,27 +322,45 @@ fn run(config: &Path, selected: Option<&Path>, current: Version, supported: bool
         return Ok(report("not_configured", current, None, None));
     };
     let key = decode_hex::<32>(&trust.publisher_public_key).context("invalid_update_public_key")?;
-    let bytes = manifest(&trust.manifest)?;
+    let (bytes,remote) = manifest(&trust)?;
     let candidate = validate(&bytes, &key)?;
     if candidate.version <= current {
-        ensure!(selected.is_none(), "installer_is_not_a_newer_version");
+        ensure!(selected.is_none() && requested.is_none(), "installer_is_not_a_newer_version");
         let state = if candidate.version == current { "current" } else { "feed_is_older" };
         return Ok(report(state, current, Some(candidate.version), None));
     }
+    let pinned=remote.as_ref().map(|_|offer(&trust,&key,&bytes));
+    if let Some(id)=requested {
+        let (client,url)=remote.as_ref().context("download_requires_trusted_https_feed")?;
+        ensure!(pinned.as_deref()==Some(id), "download_offer_changed");
+        let staged=download(client,url,parent,&candidate)?;
+        let mut r=report("verified",current,Some(candidate.version),Some(staged));
+        r["download_offer"]=json!(pinned);
+        return Ok(r);
+    }
     match selected {
-        None => Ok(report("available", current, Some(candidate.version), None)),
+        None => {
+            let mut r=report("available",current,Some(candidate.version),None);
+            r["download_offer"]=json!(pinned); Ok(r)
+        },
         Some(path) => Ok(report("verified", current, Some(candidate.version),
             Some(stage(path, &parent.join("verified-updates"), &candidate)?))),
     }
 }
 
 pub fn execute(config: &Path, selected: Option<&Path>) -> Result<Value> {
+    execute_mode(config,selected,None)
+}
+pub fn execute_download(config:&Path,requested:&str)->Result<Value> {
+    execute_mode(config,None,Some(requested))
+}
+fn execute_mode(config:&Path,selected:Option<&Path>,requested:Option<&str>)->Result<Value> {
     // This source is the package version used by packaging CI, not the CLI's own version.
     let package: toml::Value = toml::from_str(include_str!("../desktop/Cargo.toml"))
         .context("invalid_desktop_package_version")?;
     let current = package.get("package").and_then(|p| p.get("version"))
         .and_then(toml::Value::as_str).and_then(Version::parse).context("invalid_desktop_package_version")?;
-    run(config, selected, current, cfg!(all(windows, target_arch = "x86_64")))
+    run_inner(config, selected, requested, current, cfg!(all(windows, target_arch = "x86_64")))
 }
 
 #[cfg(test)]
