@@ -339,7 +339,14 @@ pub fn start(p: &Path, browser: Option<String>, expected: Option<String>) -> Res
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    // Even with all three child streams set to NUL, Windows can pass through other
+    // inheritable handles. Don't let the persistent host retain this short-lived CLI's
+    // redirected stdout/stderr/stdin (the GUI waits for EOF on its reply pipe).
+    #[cfg(windows)]
+    let startup_stdio = StdioInheritance::suspend()?;
     let mut child = command.spawn().context("listener_host_launch_failed")?;
+    #[cfg(windows)]
+    drop(startup_stdio);
     let start = Instant::now();
     loop {
         match read(p)? {
@@ -394,6 +401,51 @@ pub fn stop(p: &Path, expected: Option<&str>) -> Result<Value> {
         "listener_stop_unconfirmed"
     );
     Ok(status(p))
+}
+
+#[cfg(windows)]
+struct StdioInheritance(Vec<windows_sys::Win32::Foundation::HANDLE>);
+
+#[cfg(windows)]
+impl StdioInheritance {
+    fn suspend() -> Result<Self> {
+        use windows_sys::Win32::{
+            Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation},
+            System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
+        };
+        let mut guard = Self(Vec::with_capacity(3));
+        for std in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // These handles are borrowed from the CLI's own process table, never closed.
+            let handle = unsafe { GetStdHandle(std) };
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                continue;
+            }
+            let mut flags = 0;
+            ensure!(
+                unsafe { GetHandleInformation(handle, &mut flags) } != 0,
+                "listener_host_stdio_unavailable"
+            );
+            if flags & HANDLE_FLAG_INHERIT != 0 {
+                ensure!(
+                    unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } != 0,
+                    "listener_host_stdio_unavailable"
+                );
+                guard.0.push(handle);
+            }
+        }
+        Ok(guard)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for StdioInheritance {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        for &handle in &self.0 {
+            // Restore this process's original flag after spawn (also on error).
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT); }
+        }
+    }
 }
 
 #[cfg(windows)]
