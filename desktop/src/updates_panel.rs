@@ -209,19 +209,29 @@ mod tests {
     }
     #[test]
     fn explicit_signed_receipts_only() {
+        let current = env!("CARGO_PKG_VERSION");
+        let (major, minor, patch) = version(current).expect("valid packaged MSI version");
+        let (a, b, c) = if let Some(next) = patch.checked_add(1) {
+            (major, minor, next)
+        } else if let Some(next) = minor.checked_add(1) {
+            (major, next, 0)
+        } else {
+            (major.checked_add(1).expect("newer MSI version"), 0, 0)
+        };
+        let offered = format!("{a}.{b}.{c}");
+        let path = format!(
+            r"C:\Private\verified-updates\relay-rs-{offered}-windows-x64-desktop-preview.msi"
+        );
         let mut model = Model::default();
+        let same_version = response("available", Some(current), None, false);
+        assert!(receipt(Op::Check, None, &same_version).is_none());
         model.finish(
             Op::Check,
-            Ok(&response("available", Some("0.2.3"), None, false)),
+            Ok(&response("available", Some(&offered), None, false)),
         );
         assert!(model.can_stage());
-        let r = response(
-            "verified",
-            Some("0.2.3"),
-            Some(r"C:\Private\verified-updates\relay-rs-0.2.3-windows-x64-desktop-preview.msi"),
-            false,
-        );
-        assert!(receipt(Op::Check, Some("0.2.3"), &r).is_none());
+        let r = response("verified", Some(&offered), Some(&path), false);
+        assert!(receipt(Op::Check, Some(&offered), &r).is_none());
         model.finish(Op::Stage, Ok(&r));
         assert_eq!(model.state, Some(Phase::Verified));
         assert!(!model.can_stage());
