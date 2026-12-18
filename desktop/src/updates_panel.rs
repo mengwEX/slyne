@@ -264,6 +264,16 @@ mod tests {
         model.finish(Op::Stage, Ok(&r));
         assert_eq!(model.state, Some(Phase::Verified));
         assert!(!model.can_stage());
+
+        // A fresh check clears a previous staged path. A backend refusal cannot restore it.
+        model.finish(Op::Check, Ok(&response("available", Some(&offered), None, false)));
+        let rejected: Reply = serde_json::from_value(json!({
+            "ok": false, "schema": 1, "error": "installer_identity_mismatch",
+        })).unwrap();
+        model.finish(Op::Stage, Ok(&rejected));
+        assert_eq!(model.state, Some(Phase::Failed));
+        assert!(model.staged.is_none());
+        assert!(!model.can_stage());
     }
     #[test]
     fn downloads_require_the_offered_identity_and_matching_receipt() {

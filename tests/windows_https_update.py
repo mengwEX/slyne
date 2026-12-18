@@ -206,6 +206,14 @@ def main():
         cfg=settings("identity");ident=check(cfg)["download_offer"]
         failures["signed wrong MSI version"]=pull(cfg,ident,False)["error"];unchanged(cfg)
         assert failures["signed wrong MSI version"]=="installer_identity_mismatch"
+        if args.same_version_cli:
+            cfg=settings("identity-candidate")
+            offered=call(cfg,"update-check",cli=same_cli)
+            failures["signed wrong MSI version on packaged companion"]=call(
+                cfg,"update-download",{"offer":offered["download_offer"]},False,cli=same_cli,
+            )["error"]
+            assert failures["signed wrong MSI version on packaged companion"]=="installer_identity_mismatch"
+            unchanged(cfg)
         state["filename"]=filename
         frame=json.loads(good);frame["signature"]="ab"*64;state["doc"]=json.dumps(frame).encode()
         cfg=settings("badsignature");n=len(opened);failures["tampered signature"]=pull(cfg,id,False)["error"];unchanged(cfg);assert len(opened)==n+1
@@ -221,7 +229,25 @@ def main():
         assert offline["update_state"]=="available" and not offline.get("download_offer")
         failures["local feed cannot download"]=pull(cfg,id,False)["error"];unchanged(cfg)
         local=call(cfg,"update-stage",{"path":str(msi)})
-        assert local["update_state"]=="verified" and sha(Path(local["staged_installer"]))==digest
+        manual_stage=Path(local["staged_installer"])
+        assert local["update_state"]=="verified" and sha(manual_stage)==digest
+        assert call(cfg,"update-stage",{"path":str(msi)})==local
+        signed_file.write_bytes(signed({**base,"version":other_ver,"installer_name":name}))
+        mismatched=root/name
+        assert mismatched!=msi and not mismatched.exists()
+        mismatched.write_bytes(msi.read_bytes())
+        cfg_bad=settings("manual-identity",str(signed_file),ca=False)
+        failures["manual signed wrong MSI version"]=call(
+            cfg_bad,"update-stage",{"path":str(mismatched)},False,
+        )["error"]
+        assert failures["manual signed wrong MSI version"]=="installer_identity_mismatch"
+        unchanged(cfg_bad)
+        assert sha(manual_stage)==digest
+        signed_file.write_bytes(good)
+        manual_stage.write_bytes(b"existing mismatch must be kept")
+        assert not call(cfg,"update-stage",{"path":str(msi)},False)["ok"]
+        assert manual_stage.read_bytes()==b"existing mismatch must be kept"
+        assert not list(cfg.parent.glob(".slyne-download-*.msi"))
         assert not redirect_hits
         report={"current":current,"offered":ver,"bytes":size,"sha256":digest,"downloaded_via_companion":True,"native_gui_replay":gui_checked,"candidate_rejects_installing_same_version":equal,
                 "signed_verified_staged":True,"manual_verified_staging_preserved":True,

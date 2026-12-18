@@ -223,28 +223,13 @@ fn verified_copy(mut src: impl Read, mut dst: impl Write, expected: &Candidate) 
     Ok(())
 }
 
-fn stage(source: &Path, cache: &Path, candidate: &Candidate) -> Result<PathBuf> {
+fn stage(source: &Path, parent: &Path, candidate: &Candidate) -> Result<PathBuf> {
     ensure!(local_path(source) && source.file_name().and_then(|n| n.to_str())
         == Some(candidate.file_name.as_str()), "wrong_installer_file");
     let src = File::open(source).map_err(|_| anyhow::anyhow!("installer_read_failed"))?;
     let info = src.metadata().map_err(|_| anyhow::anyhow!("installer_read_failed"))?;
     ensure!(info.is_file() && info.len() == candidate.size, "installer_size_mismatch");
-    fs::create_dir_all(cache).map_err(|_| anyhow::anyhow!("installer_stage_failed"))?;
-    let target = cache.join(&candidate.file_name);
-    let mut staged = tempfile::NamedTempFile::new_in(cache)
-        .map_err(|_| anyhow::anyhow!("installer_stage_failed"))?;
-    // Copy and verify the same bytes before atomic publish; never execute them.
-    verified_copy(src, &mut staged, candidate)?;
-    staged.as_file().sync_all().map_err(|_| anyhow::anyhow!("installer_stage_failed"))?;
-    match staged.persist_noclobber(&target) {
-        Ok(_) => (),
-        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-            let present = File::open(&target).map_err(|_| anyhow::anyhow!("installer_stage_failed"))?;
-            verified_copy(present, io::sink(), candidate)?;
-        }
-        Err(_) => bail!("installer_stage_failed"),
-    }
-    Ok(target)
+    verify_and_stage(src, parent, candidate)
 }
 
 fn not_link(m:&fs::Metadata)->bool {
@@ -258,23 +243,33 @@ fn download(client:&reqwest::blocking::Client,url:&reqwest::Url,parent:&Path,c:&
     ensure!(target.origin()==url.origin(), "wrong_installer_origin");
     let response=get(client,target,120)?;
     ensure!(response.content_length().is_none_or(|n| n==c.size), "installer_size_mismatch");
-    // Untrusted bytes live outside verified-updates. Temporary files are removed on every error.
-    let mut file=tempfile::Builder::new().prefix(".slyne-download-").suffix(".msi").tempfile_in(parent)
-        .map_err(|_|anyhow::anyhow!("installer_stage_failed"))?;
-    verified_copy(response,&mut file,c)?;
-    file.as_file().sync_all().map_err(|_|anyhow::anyhow!("installer_stage_failed"))?;
-    // Windows Installer requires a path without an open writer. Re-open read-only
-    // and prohibit writes while verifying the final bytes and publishing the name.
-    let file=file.into_temp_path();
-    let mut options=fs::OpenOptions::new();
+    verify_and_stage(response, parent, c)
+}
+
+fn verify_msi(path: &Path, candidate: &Candidate) -> Result<File> {
+    let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(windows)] {
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(0x01 | 0x04); // FILE_SHARE_READ | FILE_SHARE_DELETE
     }
-    let guard=options.open(&file).map_err(|_|anyhow::anyhow!("installer_stage_failed"))?;
-    verified_copy(&guard,io::sink(),c)?;
-    msi::inspect(&file,&c.version.to_string(),UPGRADE_CODE)?;
+    let guard = options.open(path).map_err(|_| anyhow::anyhow!("installer_stage_failed"))?;
+    verified_copy(&guard, io::sink(), candidate)?;
+    msi::inspect(path, &candidate.version.to_string(), UPGRADE_CODE)?;
+    Ok(guard)
+}
+
+fn verify_and_stage(src: impl Read, parent: &Path, c: &Candidate) -> Result<PathBuf> {
+    // Local and HTTPS inputs share one staging gate. Untrusted bytes stay out of the verified
+    // cache, and the temporary file is removed on failure without replacing a cached installer.
+    let mut file=tempfile::Builder::new().prefix(".slyne-download-").suffix(".msi").tempfile_in(parent)
+        .map_err(|_|anyhow::anyhow!("installer_stage_failed"))?;
+    verified_copy(src, &mut file, c)?;
+    file.as_file().sync_all().map_err(|_| anyhow::anyhow!("installer_stage_failed"))?;
+    // Windows Installer opens by path and requires that no writer remains open. Keep a
+    // read handle denying writes to the inspected bytes until their final name is published.
+    let file = file.into_temp_path();
+    let _guard = verify_msi(&file, c)?;
     let cache=parent.join("verified-updates");
     match fs::create_dir(&cache) {
         Ok(())=>(),
@@ -289,9 +284,7 @@ fn download(client:&reqwest::blocking::Client,url:&reqwest::Url,parent:&Path,c:&
         Err(e) if e.error.kind()==io::ErrorKind::AlreadyExists => {
             let m=fs::symlink_metadata(&target).map_err(|_|anyhow::anyhow!("installer_stage_failed"))?;
             ensure!(not_link(&m) && m.is_file() && m.len()==c.size,"unsafe_installer_stage");
-            let f=File::open(&target).map_err(|_|anyhow::anyhow!("installer_stage_failed"))?;
-            verified_copy(f,io::sink(),c)?;
-            msi::inspect(&target,&c.version.to_string(),UPGRADE_CODE)?;
+            verify_msi(&target, c)?;
         }
         Err(_)=>bail!("installer_stage_failed"),
     }
@@ -344,7 +337,7 @@ fn run_inner(config:&Path, selected:Option<&Path>, requested:Option<&str>, curre
             r["download_offer"]=json!(pinned); Ok(r)
         },
         Some(path) => Ok(report("verified", current, Some(candidate.version),
-            Some(stage(path, &parent.join("verified-updates"), &candidate)?))),
+            Some(stage(path, parent, &candidate)?))),
     }
 }
 
@@ -415,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn offline_source_and_exact_staging_never_overwrite_or_touch_settings() {
+    fn offline_source_checks_versions_and_never_marks_non_msi_bytes_verified() {
         let d=tempfile::tempdir().unwrap();
         let config=d.path().join("relay.toml");
         let before=b"port = 20022\n";
@@ -436,17 +429,25 @@ mod tests {
         }
         let installer=d.path().join("relay-rs-0.2.2-windows-x64-desktop-preview.msi");
         fs::write(&installer,payload).unwrap();
-        assert_eq!(run(&config,Some(&installer),current,true).unwrap()["update_state"],"verified");
-        let staged=d.path().join("verified-updates").join(installer.file_name().unwrap());
-        assert_eq!(fs::read(&staged).unwrap(),payload);
-        assert_eq!(run(&config,Some(&installer),current,true).unwrap()["update_state"],"verified");
-        fs::write(&staged,b"no overwrite").unwrap();
-        assert!(run(&config,Some(&installer),current,true).is_err());
-        assert_eq!(fs::read(&staged).unwrap(),b"no overwrite");
+        let entry_count = fs::read_dir(d.path()).unwrap().count();
+        let err = run(&config, Some(&installer), current, true).unwrap_err();
+        let expected = if cfg!(all(windows, target_arch = "x86_64")) {
+            "installer_database_unreadable"
+        } else {
+            "unsupported_install"
+        };
+        assert_eq!(err.to_string(), expected);
+        assert!(!d.path().join("verified-updates").exists());
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), entry_count);
         let mut edited=payload.to_vec();
         edited[0]^=1;
         fs::write(&installer,edited).unwrap();
-        assert!(run(&config,Some(&installer),current,true).is_err());
+        assert_eq!(
+            run(&config, Some(&installer), current, true).unwrap_err().to_string(),
+            "installer_hash_mismatch",
+        );
+        assert!(!d.path().join("verified-updates").exists());
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), entry_count);
         assert_eq!(fs::read(&config).unwrap(),before);
     }
 }
