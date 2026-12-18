@@ -33,7 +33,7 @@ arguments, and the GUI does not display the companion's untrusted diagnostics. T
   connections, observed direct/proxy routes, uploaded/downloaded bytes, rates, and typed samples
   for **this listener only**. It does not report activity for applications or connections that
   bypass it. Logs are short samples while the view is open, not a full persistent history.
-- **Updates:** the Windows x64 preview checks an explicitly trusted feed, validates its signed manifest and can verify/stage a matching local MSI. The app never executes an installer. On unsupported systems it reports that limitation after checking. See [desktop candidate and packaging](../docs/desktop-candidate.md).
+- **Updates:** the Windows x64 preview checks an explicitly trusted feed, validates its signed manifest and can download and stage the exact matching MSI over HTTPS after a click, or verify a file already on disk. The app never executes an installer. On unsupported systems it reports that limitation after checking. See [desktop candidate and packaging](../docs/desktop-candidate.md).
 - **Refresh:** updates the application inventory and current routing status. There is no background
   polling while the window is hidden. Linux tray display requires a desktop with StatusNotifierItem support.
 

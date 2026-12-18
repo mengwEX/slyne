@@ -156,7 +156,10 @@ impl Cli {
     }
 
     pub fn call(&self, call: Call) -> Result<Reply, &'static str> {
-        self.call_with_timeout(call, Duration::from_secs(25))
+        // Download checks the manifest again (10s), streams the package (120s)
+        // and verifies the database. This call is already dispatched off the UI thread.
+        let secs=if call.verb=="update-download" {155} else {25};
+        self.call_with_timeout(call, Duration::from_secs(secs))
     }
 
     fn call_with_timeout(&self, call: Call, timeout: Duration) -> Result<Reply, &'static str> {

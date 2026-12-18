@@ -1,8 +1,8 @@
 # Preview updates
 
 Windows x64 Preview can check a locally configured, Ed25519-signed manifest and
-verify a manually downloaded installer. The app does not contact GitHub by
-default, download installers, run them, embed tokens or bypass platform trust.
+download an offered installer on request, or verify a file already downloaded. The app does not
+contact GitHub by default, run installers, embed tokens or bypass platform trust.
 On macOS and Linux the preview GUI reports this verification path unavailable.
 Do not use this channel with the standalone CLI installer.
 
@@ -20,7 +20,14 @@ publisher_public_key = '<64 hexadecimal digits pinned via trusted channel>'
 The manifest can also be a directly reachable, explicit HTTPS URL without
 credentials, query or fragment; it does not follow redirects and the signed
 document is mandatory even for local files. For private releases, retrieve
-the manifest and installer through your normal authenticated channel. Keep
+the manifest and installer through your normal authenticated channel, or explicitly
+configure a directly reachable HTTPS feed. For downloads the signed installer filename
+must be a literal sibling of the manifest on the same HTTPS origin. Neither request
+follows redirects (including to a CDN); there is no URL override in the manifest or
+download command. A publisher can use a private TLS CA by setting optional
+`tls_ca_pem` to the PEM public CA certificate in this same trusted configuration;
+it becomes the sole TLS root for requests to that feed. Never store a private TLS or
+manifest signing key here. Local-file feeds allow checking and manual verification only. Keep
 the manifest's signing key offline and confirm the public key out of band
 before configuring it. Never read the public key from the untrusted feed.
 
@@ -47,7 +54,20 @@ Already-present files are independently checked and not overwritten. The
 MSI uses the existing Preview UpgradeCode; it neither migrates nor writes
 the preview or standalone settings.
 
-CLI: `relay-rs desktop update-check` and `relay-rs desktop update-stage`
+For a trusted HTTPS feed, **Settings → Updates → Check for updates → Download and verify**
+streams up to 128 MiB; checks the signed size and SHA-256; and reads the real MSI
+database to verify x64, per-user scope, Preview family, product and numeric version.
+Nothing enters `verified-updates` before those checks pass. The resulting absolute
+path is for manual installation. A changed URL, signing key, TLS root or offer
+requires a new check. Already-present files are not overwritten.
+
+For agents, `relay-rs desktop update-check` returns a `download_offer` for a newer
+HTTPS package. Pass exactly `{"offer":"<download_offer>"}` on stdin to
+`relay-rs desktop update-download` and read `staged_installer` from a verified
+receipt. `auto_install` is always false. A default publisher feed/key is not
+installed by this source change.
+
+Offline CLI: `relay-rs desktop update-check` and `relay-rs desktop update-stage`
 (the latter reads JSON `{"path":"..." }` from stdin). Both support the common
 `--config` option and return one JSON response. A result from
 `update-check` is not authorization to install. Verification rejects
