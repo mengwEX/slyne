@@ -29,7 +29,9 @@
    </Grid>
   </Border>
   <DockPanel Grid.Row="2" Margin="35,0" VerticalAlignment="Center">
-   <TextBlock DockPanel.Dock="Right" x:Name="Version" Foreground="#8C91A3" FontSize="12"/>
+   <Button DockPanel.Dock="Right" Style="{StaticResource Ghost}" FontSize="12" Click="OpenUpdates" Padding="8,5" ToolTip="查看版本与更新">
+    <TextBlock x:Name="Version"/>
+   </Button>
    <Ellipse Width="7" Height="7" x:Name="Lamp" Margin="0,0,8,0"/>
    <TextBlock x:Name="SideStatus" Foreground="#70778C" FontSize="12"/>
    <TextBlock x:Name="Footer" Foreground="#8C91A3" FontSize="12" Margin="18,0,0,0"/>
@@ -185,6 +187,28 @@
    </Border>
    <ScrollViewer Grid.Row="2" x:Name="Preferences" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
     <StackPanel Margin="0,0,6,0">
+     <Border Style="{StaticResource Card}" Padding="24,19" Margin="0,0,0,14">
+      <StackPanel>
+       <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="15,0,0,0" x:Name="UpdateActions">
+         <TextBlock Style="{StaticResource Sub}" Text="自动检查" VerticalAlignment="Center" Margin="0,0,10,0"/>
+         <CheckBox x:Name="AutoCheck" Style="{StaticResource Switch}" VerticalAlignment="Center" Click="ToggleChecks" ToolTip="启动时和每 6 小时检查一次，仅提示新版本"/>
+         <Button Content="检查更新" x:Name="CheckButton" Margin="20,0,0,0" Click="CheckNow"/>
+         <Button Content="下载更新" x:Name="InstallButton" Visibility="Collapsed" Margin="10,0,0,0" Style="{StaticResource Primary}" Click="DownloadUpdate"/>
+        </StackPanel>
+        <Border DockPanel.Dock="Left" Background="#F0EFFF" CornerRadius="12" Width="44" Height="44" VerticalAlignment="Center" Margin="0,0,14,0">
+         <TextBlock Text="&#xE895;" FontFamily="Segoe MDL2 Assets" FontSize="19" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="{StaticResource Accent}"/>
+        </Border>
+        <StackPanel VerticalAlignment="Center">
+         <StackPanel Orientation="Horizontal">
+          <TextBlock Text="软件更新" Style="{StaticResource Heading}"/>
+          <TextBlock x:Name="ChannelVersion" Style="{StaticResource Sub}" Margin="12,0,0,0" VerticalAlignment="Center"/>
+         </StackPanel>
+         <TextBlock x:Name="UpdateStatus" Style="{StaticResource Sub}" Margin="0,4,0,0"/>
+        </StackPanel>
+       </DockPanel>
+      </StackPanel>
+     </Border>
      <Border Style="{StaticResource Card}" Padding="25,22">
       <StackPanel>
        <StackPanel x:Name="EnginePage">

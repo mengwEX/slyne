@@ -11,6 +11,14 @@ Slyne 是按应用管理代理的 Windows 桌面工具。选择应用、代理�
 
 以上是配置示例。首次启动没有预选应用、真实订阅或后台服务。
 
+## 下载与更新
+
+从 [GitHub 正式版](https://github.com/mengwEX/slyne/releases/latest) 下载 Windows x64 MSI，安装后从开始菜单打开 Slyne。也可以解压便携包。两者使用同一份用户配置。首次从 0.3 或更早版本迁移时，请先退出旧版。第三方内核与驱动需单独准备，详见下方运行条件。
+
+- 从 0.4.0 起，正式版启动时和运行期间每 6 小时读取一次 [GitHub 最新正式版](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)。仅查询版本信息，无需 GitHub 账号或令牌。草稿、预发布、分支推送和普通构建不会触发升级。可在「运行设置 → 软件更新」关闭自动检查，或随时点击「检查更新」。
+- 窗口右下角和托盘菜单会显示可用版本。在「运行设置」点击下载，程序用 [GitHub 提供的文件摘要](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) 校验大小和 SHA-256，并在启动安装前核对 MSI 产品、升级标识和版本。未确认安装时不会退出代理。更新安装会中断当前会话，完成后请从开始菜单重新打开。
+- 安装目录为 `%LOCALAPPDATA%\Slyne`。升级保留应用、规则集、代理商及独立放置的内核。便携版使用内置更新时会安装 MSI，旧目录仍然保留。继续使用便携版可手动下载新版 ZIP。现阶段没有代码签名证书，文件摘要仅校验发布文件的一致性。
+
 ## 开始使用
 
 1. 打开 `Slyne.Desktop.exe`，点击 **导入订阅**。在「代理商」粘贴服务商提供的 HTTPS 订阅链接，查看识别到的节点并选择默认节点。名称留空时使用链接的主机名。点击 **保存代理商**。也可选择本地文件，或手动填写 SOCKS5 地址。
@@ -38,7 +46,7 @@ Slyne/
 - **按应用接管**使用 [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35) 和 [ProxiFyre v2.11.0 x64 便携版](https://github.com/wiresock/proxifyre/releases/tag/v2.11.0)。需已安装 [Windows Packet Filter x64 驱动](https://github.com/wiresock/ndisapi/releases/tag/v3.6.2) 和 [Visual C++ x64 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)。自动接管需要支持 UDP 的节点。不要同时启动另一个 ProxiFyre 实例或全机 TUN。
 - **包含子进程**默认开启。请从托盘退出后以管理员身份运行 Slyne，以便启动 Windows ETW 进程跟踪。未收到跟踪启动确认时会中止启动。仅匹配 EXE 本身时可取消此项，普通权限下系统或受保护进程可能无法识别。
 - **轻量模式**只运行 Mihomo，无需驱动。按应用行中显示的本地端口手动设置代理，或从列表启动应用。Chrome、Edge、Brave 和 Vivaldi 使用独立浏览器目录，其他应用通过代理环境变量接入。应用可能忽略变量或复用既有进程。此模式不提供透明接管。
-- Slyne 的 MSI 和仓库 CI 压缩包只含自有程序，安装不会修改系统代理、启动驱动或启用开机启动。使用便携目录时可单独放入上述第三方组件。开发构建未签名。
+- Slyne 的 MSI 和仓库 CI 压缩包只含自有程序，安装不会修改系统代理、启动驱动或启用开机启动。可在安装目录的 `engines` 文件夹中放入上述第三方组件。
 
 ### 进程树与网络边界
 
@@ -53,6 +61,23 @@ Slyne/
 - 支持带 `proxies` 列表的 Clash YAML、常用小火箭订阅中的明文或 Base64 分享链接列表，以及部分 `[Proxy]` 条目。导入器识别常见 SS、SSR、VMess、VLESS、Trojan、Hysteria2、TUIC、HTTP、SOCKS5 节点，各种输入格式支持的参数不同。仅含远程 `proxy-providers` 的配置、特殊插件、重写和脚本不在兼容范围内。订阅中的 DNS、分流、控制接口不会接管本机。每份订阅上限 2 MiB、512 个节点。识别到节点不等于服务可达。
 - 桌面端把链接和节点凭据用 Windows DPAPI 加密后保存在 `%LOCALAPPDATA%\Slyne\profile.json`。应用路径、规则、代理商及节点名称会保留为可读文本。启动使用本地缓存，需要更新时在代理商页面刷新并保存。按名称保留已选节点，更新缺少使用中的名称时会提示先切换。请勿将订阅、个人配置或运行时临时目录发给他人。
 - 运行时只将用到的节点写入临时内核配置。正常退出清理临时文件，异常终止可能残留。不同应用仅在策略、代理商、节点和子进程选项一致时共享入口。无系统 TUN、全局代理规则或后台地域库下载。
+
+## 发布正式版
+
+开发和发布分开进行。默认桌面构建显示「开发版」，使用 `%LOCALAPPDATA%\Slyne.Dev` 和起始端口 18891，不检查更新。正式版默认端口为 17891。两个桌面版本可以同时打开，同一 Windows 会话只允许一个版本启用按应用接管。
+
+1. 在 `Cargo.toml` 递增三段版本号，运行 `cargo build --release` 同步 `Cargo.lock`，将两者随代码合入 `main`。安装包、CLI 和正式版桌面端共享该版本号。
+2. 打开 [Publish Slyne for Windows](https://github.com/mengwEX/slyne/actions/workflows/publish.yml)，选择 `main` 并填写更新说明。常规 Build Slyne 只构建和打包。
+3. 发布任务先创建草稿，上传 MSI 和 ZIP，逐个比对 GitHub 返回的文件大小和 SHA-256，全部成功后才设为最新正式版。中途失败时先检查草稿，脚本不会覆盖同名版本。
+
+其他 Windows x64 构建机也可以从干净的 `main` 运行下列命令。发布时通过构建机的密钥管理向当前进程注入含本仓库 Contents 写权限的 `GH_TOKEN`。本地只打包时无需令牌。
+
+```powershell
+dotnet tool install --tool-path .wix wix --version 5.0.2
+./packaging/publish.ps1
+# 确认发布时才使用下面的命令
+./packaging/publish.ps1 -Publish -Notes "更新说明"
+```
 
 ## 构建与命令行
 

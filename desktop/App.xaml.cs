@@ -10,7 +10,7 @@ namespace Slyne
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
-            instance = new Mutex(true, @"Local\Slyne.Desktop.0.3", out bool first);
+            instance = new Mutex(true, @"Local\" + Profile.Channel + ".Desktop", out bool first);
             if (!first)
             {
                 MessageBox.Show("Slyne 已经在运行。双击通知区域中的图标即可打开。", "Slyne");

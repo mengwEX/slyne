@@ -1,0 +1,33 @@
+name: Publish Slyne for Windows
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: Release notes
+        type: string
+        required: true
+
+permissions:
+  contents: write
+concurrency:
+  group: slyne-windows-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'mengwEX/slyne' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    env:
+      DOTNET_ROLL_FORWARD: Major
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: dotnet tool install --tool-path .wix wix --version 5.0.2
+      - name: Build and publish stable Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: ./packaging/publish.ps1 -Publish -Notes $env:NOTES

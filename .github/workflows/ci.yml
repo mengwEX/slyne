@@ -1,5 +1,9 @@
 name: Build Slyne
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -28,22 +32,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          VERSION: ${{ steps.version.outputs.value }}
+          DOTNET_ROLL_FORWARD: Major
         run: |
-          $ErrorActionPreference = 'Stop'
           dotnet tool install --tool-path .wix wix --version 5.0.2
           if ($LASTEXITCODE) { throw 'WiX installation failed' }
-          dotnet build desktop -c Release
-          if ($LASTEXITCODE) { throw 'Desktop build failed' }
-          $ui = (Resolve-Path desktop/bin/Release/net48/Slyne.Desktop.exe).Path
-          cargo +stable build --locked --release --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE) { throw 'Windows build failed' }
-          New-Item -ItemType Directory -Force dist | Out-Null
-          $exe = (Resolve-Path target/x86_64-pc-windows-msvc/release/slyne.exe).Path
-          $msi = Join-Path $PWD "dist/slyne-$env:VERSION-windows-x64.msi"
-          & ./.wix/wix.exe build -arch x64 -d "Version=$env:VERSION" -d "Payload=$exe" -d "Desktop=$ui" -o $msi packaging/slyne.wxs
-          if ($LASTEXITCODE) { throw 'MSI build failed' }
-          Compress-Archive -Path $exe, $ui, "$ui.config", slyne.example.toml, README.md -DestinationPath "dist/slyne-$env:VERSION-windows-x64-portable.zip"
+          ./packaging/publish.ps1
       - name: macOS universal PKG and portable binary
         if: runner.os == 'macOS'
         shell: bash
@@ -76,5 +69,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: slyne-${{ matrix.name }}
-          path: dist/
+          path: |
+            dist/*
+            !dist/*.wixpdb
           if-no-files-found: error

@@ -69,8 +69,14 @@ namespace Slyne
 
     public sealed class Profile
     {
+#if SLYNE_STABLE
+        public static readonly bool Stable = true;
+#else
+        public static readonly bool Stable = false;
+#endif
+        public static readonly string Channel = Stable ? "Slyne" : "Slyne.Dev";
         public static readonly string Root = Path.Combine(Environment.GetFolderPath(
-            Environment.SpecialFolder.LocalApplicationData), "Slyne");
+            Environment.SpecialFolder.LocalApplicationData), Channel);
         public static readonly string Bin = Path.GetDirectoryName(typeof(Profile).Assembly.Location);
         public List<RuleSet> Sets { get; set; } = new List<RuleSet>();
         public List<Policy> Apps { get; set; } = new List<Policy>();
@@ -78,7 +84,7 @@ namespace Slyne
         public string Core { get; set; } = Path.Combine(Bin, "engines", "mihomo.exe");
         public string Filter { get; set; } = Path.Combine(Bin, "engines", "ProxiFyre", "ProxiFyre.exe");
         public bool Local { get; set; }
-        public int Port { get; set; } = 17891;
+        public int Port { get; set; } = Stable ? 17891 : 18891;
 
         public Profile Clone()
         {

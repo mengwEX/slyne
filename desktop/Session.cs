@@ -78,7 +78,13 @@ namespace Slyne
             if (engine != null) { Stop(); return; }
             if (!profile.Apps.Any(a => a.enabled)) { Notify("请先添加并启用至少一个应用。"); return; }
             Notify("");
+            System.Threading.Mutex filterLock = null;
             try {
+                if (!profile.Local) {
+                    filterLock = new System.Threading.Mutex(false, @"Local\Slyne.PacketFilter", out bool acquired);
+                    if (!acquired)
+                        throw new InvalidOperationException("另一个 Slyne 实例正在接管应用。请先停止该实例的代理，或使用轻量模式。");
+                }
                 activeLocal = profile.Local;
                 engine = new Engine(profile);
                 Refresh();
@@ -97,6 +103,7 @@ namespace Slyne
                 var old = engine;
                 engine = null;
                 old?.Dispose();
+                filterLock?.Dispose();
                 ready = stopping = pending = false;
                 ports.Clear();
                 Refresh();

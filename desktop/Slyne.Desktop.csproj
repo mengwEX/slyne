@@ -5,7 +5,7 @@
     <LangVersion>latest</LangVersion>
     <UseWPF>true</UseWPF>
     <PlatformTarget>x64</PlatformTarget>
-    <Version>0.3.0</Version>
+    <DefineConstants Condition="'$(SlyneStable)' == 'true'">$(DefineConstants);SLYNE_STABLE</DefineConstants>
     <Product>Slyne</Product>
     <ApplicationIcon>Slyne.ico</ApplicationIcon>
     <RootNamespace>Slyne</RootNamespace>
@@ -16,6 +16,7 @@
     <Reference Include="System.Drawing"/>
     <Reference Include="System.Web"/><Reference Include="System.Web.Extensions"/>
     <Reference Include="System.Security"/>
+    <Reference Include="System.Net.Http"/>
     <Resource Include="Slyne.ico"/>
   </ItemGroup>
 </Project>

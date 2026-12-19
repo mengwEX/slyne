@@ -34,7 +34,7 @@ namespace Slyne
             InitializeComponent();
             DrawStreams();
             DataObject.AddPastingHandler(Link, (o,e) => Dispatcher.BeginInvoke(new Action(() => CountNodes(null,null))));
-            Version.Text = "Slyne   /   " + typeof(App).Assembly.GetName().Version.ToString(3);
+            Title = Profile.Channel;
             Home.IsChecked = true;
             LoadPreferences();
             Refresh();
@@ -45,9 +45,10 @@ namespace Slyne
             menu.Items.Add("退出", null, (s, e) => { Quit(); Application.Current.Shutdown(); });
             tray = new Forms.NotifyIcon {
                 Icon = System.Drawing.Icon.ExtractAssociatedIcon(typeof(App).Assembly.Location),
-                Text = "Slyne", ContextMenuStrip = menu, Visible = true
+                Text = Profile.Channel, ContextMenuStrip = menu, Visible = true
             };
             tray.DoubleClick += (s, e) => Restore();
+            InitializeUpdates(menu);
             Closing += (s, e) => {
                 if (tray.Visible) { e.Cancel = true; Hide(); }
             };
@@ -57,6 +58,7 @@ namespace Slyne
 
         private void Quit()
         {
+            StopUpdates();
             reapply = false;
             if (tray != null && tray.Visible) { tray.Visible = false; tray.Dispose(); }
             var old = engine;
@@ -121,7 +123,7 @@ namespace Slyne
             string node = profile.Apps.Where(a => a.enabled).Select(a => a.provider).Distinct().Count() + " 个代理商";
             bool busy = engine != null;
             SideStatus.Text = stopping ? "停止中" : ready ? (activeLocal ? "本地监听中" : "过滤器运行中") : busy ? "启动中" : "未启动";
-            if (tray != null) tray.Text = "Slyne · " + SideStatus.Text;
+            if (tray != null) RefreshTray();
             Lamp.Fill = ready ? (Brush)FindResource("Accent") : Brushes.LightSlateGray;
             Footer.Text = profile.Local ? "仅监听本地端口，应用需主动连接" : "未选中的应用保持原有网络路径";
             StateTitle.Text = ready ? (activeLocal ? "本地代理已启动" : "应用过滤器已启动") :
