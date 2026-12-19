@@ -28,6 +28,18 @@ pub enum Action {
         #[arg(long)]
         if_session: Option<String>,
     },
+    /// Explicit second loopback session: use the selected proxy or reject. Never captures apps.
+    ProxyIngressStart {
+        #[arg(long)]
+        port: u16,
+    },
+    /// Read the separately owned proxy-only ingress, not the general or browser listener.
+    ProxyIngressStatus,
+    /// Stop only the specified proxy-only ingress session.
+    ProxyIngressStop {
+        #[arg(long)]
+        if_session: String,
+    },
     #[command(hide = true)]
     ListenerHost {
         session: String,
@@ -35,6 +47,8 @@ pub enum Action {
         browser_profile: Option<String>,
         #[arg(long, requires = "browser_profile")]
         if_profile_revision: Option<String>,
+        #[arg(long, conflicts_with = "browser_profile")]
+        proxy_ingress_port: Option<u16>,
     },
     Start,
     /// Check explicitly configured signed preview update metadata; never install.
@@ -222,6 +236,11 @@ fn run(action: Action, path: &Path) -> Result<Value> {
         }
         Action::Status | Action::Stop => status(path),
         Action::ListenerStatus => Ok(crate::managed_listener::status(path)),
+        Action::ProxyIngressStart { port } => crate::managed_listener::ingress_start(&std::path::absolute(path)?, port),
+        Action::ProxyIngressStatus => Ok(crate::managed_listener::ingress_status(path)),
+        Action::ProxyIngressStop { if_session } => crate::managed_listener::ingress_stop(
+            &std::path::absolute(path)?, &if_session,
+        ),
         Action::ListenerStart {
             browser_profile,
             if_profile_revision,
@@ -237,7 +256,8 @@ fn run(action: Action, path: &Path) -> Result<Value> {
             session,
             browser_profile,
             if_profile_revision,
-        } => crate::managed_listener::serve(path, session, browser_profile, if_profile_revision),
+            proxy_ingress_port,
+        } => crate::managed_listener::serve(path, session, browser_profile, if_profile_revision, proxy_ingress_port),
         Action::Start => anyhow::bail!("按应用分流后端未就绪，没有改动系统网络"),
         Action::Apps => {
             let settings = read_settings(path)?;

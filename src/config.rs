@@ -4,6 +4,8 @@ use serde_yaml_ng::{Mapping, Value};
 use std::{io::Read, path::PathBuf, time::Duration};
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const PROXY_INGRESS_REVISION: &str = "proxy-ingress-v1";
+pub(crate) const PROXY_INGRESS_TARGETS: [&str; 2] = ["DEV", "REJECT"];
 const DEFAULT_PROXY: &[&str] = &[
     "github.com",
     "githubusercontent.com",
@@ -112,12 +114,20 @@ fn set(m: &mut Mapping, k: &str, v: impl Into<Value>) {
 }
 
 pub fn load_nodes(s: &Settings) -> Result<(Vec<Value>, usize)> {
+    load_nodes_inner(s, true)
+}
+
+pub fn load_nodes_for_proxy_ingress(s: &Settings) -> Result<(Vec<Value>, usize)> {
+    load_nodes_inner(s, false)
+}
+
+fn load_nodes_inner(s: &Settings, allow_runtime_url: bool) -> Result<(Vec<Value>, usize)> {
     let mut all = s.manual.clone();
     let input = if let Some(ref p) = s.subscription_file {
         Some(read_bounded(
             std::fs::File::open(p).context("无法打开本地订阅文件")?,
         )?)
-    } else if let Ok(link) = std::env::var("RELAY_SUBSCRIPTION_URL") {
+    } else if allow_runtime_url && let Ok(link) = std::env::var("RELAY_SUBSCRIPTION_URL") {
         Some(download_subscription(&link, s.bootstrap_proxy.as_deref())?)
     } else {
         None
@@ -127,7 +137,11 @@ pub fn load_nodes(s: &Settings) -> Result<(Vec<Value>, usize)> {
     }
     ensure!(
         !all.is_empty(),
-        "没有节点。配置 manual，或提供本地订阅文件 / RELAY_SUBSCRIPTION_URL"
+        "{}", if allow_runtime_url {
+            "没有节点。配置 manual，或提供本地订阅文件 / RELAY_SUBSCRIPTION_URL"
+        } else {
+            "没有可用的本地节点或已导入来源"
+        }
     );
     sanitize_nodes(all)
 }
@@ -362,14 +376,29 @@ pub(crate) fn valid_domain(d: &str) -> bool {
 pub fn generate(s: &Settings, nodes: Vec<Value>, tun: bool) -> Result<String> {
     generate_for_browser(s, nodes, tun, None)
 }
-pub fn generate_for_browser(s: &Settings, mut nodes: Vec<Value>, tun: bool, profile: Option<&crate::browser::Profile>) -> Result<String> {
+pub fn generate_for_browser(s: &Settings, nodes: Vec<Value>, tun: bool, profile: Option<&crate::browser::Profile>) -> Result<String> {
     ensure!(!tun || profile.is_none(), "browser profiles cannot run in TUN mode");
+    generate_with_policy(s, nodes, tun, profile, false)
+}
+
+/// Separate explicit ingress, never the general listener's destination-policy table.
+pub fn generate_for_proxy_ingress(s: &Settings, nodes: Vec<Value>) -> Result<String> {
+    generate_with_policy(s, nodes, false, None, true)
+}
+
+fn generate_with_policy(s: &Settings, mut nodes: Vec<Value>, tun: bool,
+                        profile: Option<&crate::browser::Profile>, proxy_only: bool) -> Result<String> {
     ensure!(s.port >= 1024, "端口必须在 1024 到 65535 之间");
     ensure!(
         (1..=nodes.len()).contains(&s.select_node),
         "select_node 超出可用节点数"
     );
     nodes.rotate_left(s.select_node - 1);
+    if proxy_only {
+        // The persisted source store is input too. Strip unauthorized fields and
+        // force the internal Node-001 identity; never accept a built-in adapter.
+        nodes = sanitize_nodes(vec![nodes.remove(0)])?.0;
+    }
     let names: Vec<Value> = nodes.iter().map(|n| n["name"].clone()).collect();
     let mut cfg = Mapping::new();
     set(&mut cfg, "mixed-port", s.port);
@@ -383,7 +412,7 @@ pub fn generate_for_browser(s: &Settings, mut nodes: Vec<Value>, tun: bool, prof
         if tun { "strict" } else { "off" },
     );
     set(&mut cfg, "geo-auto-update", false);
-    if s.foreign_geosite {
+    if s.foreign_geosite && !proxy_only {
         set(&mut cfg, "geodata-mode", true);
     }
     set(&mut cfg, "proxies", Value::Sequence(nodes));
@@ -392,6 +421,10 @@ pub fn generate_for_browser(s: &Settings, mut nodes: Vec<Value>, tun: bool, prof
         unreachable!()
     };
     set(&mut group, "proxies", Value::Sequence(names));
+    if proxy_only {
+        set(&mut group, "empty-fallback", "REJECT");
+        set(&mut cfg, "profile", serde_yaml_ng::from_str::<Value>("store-selected: false\n")?);
+    }
     set(
         &mut cfg,
         "proxy-groups",
@@ -400,8 +433,15 @@ pub fn generate_for_browser(s: &Settings, mut nodes: Vec<Value>, tun: bool, prof
     set(
         &mut cfg,
         "rules",
-        Value::Sequence(match profile { Some(p) => p.engine_rules()?, None => rules(s, tun)? }
-            .into_iter().map(Value::from).collect()),
+        Value::Sequence(
+            if proxy_only {
+                // Mihomo v1.19.35 continues to the next rule when the selected
+                // adapter cannot carry UDP; ending at DEV alone reverts to DIRECT.
+                PROXY_INGRESS_TARGETS.iter().map(|name| format!("MATCH,{name}")).collect()
+            } else {
+                match profile { Some(p) => p.engine_rules()?, None => rules(s, tun)? }
+            }.into_iter().map(Value::from).collect()
+        ),
     );
     if tun {
         set(
@@ -452,6 +492,24 @@ proxies:
             cfg["rules"].as_sequence().unwrap().last().unwrap().as_str(),
             Some("MATCH,DIRECT")
         );
+    }
+    #[test]
+    fn proxy_ingress_never_adds_direct_rules_or_alternative_exits() {
+        let nodes = parse_subscription(b"proxies: [{type: socks5, server: 127.0.0.1, port: 7001}, {type: socks5, server: 127.0.0.1, port: 7002}]").unwrap();
+        let (nodes, _) = sanitize_nodes(nodes).unwrap();
+        let s = Settings { select_node: 2, foreign_geosite: true, ..Settings::default() };
+        let config: Value = serde_yaml_ng::from_str(&generate_for_proxy_ingress(&s, nodes).unwrap()).unwrap();
+        assert_eq!(config["rules"], serde_yaml_ng::from_str::<Value>("['MATCH,DEV', 'MATCH,REJECT']").unwrap());
+        assert_eq!(config["proxies"].as_sequence().unwrap().len(), 1);
+        assert_eq!(config["proxies"][0]["port"].as_u64(), Some(7002));
+        assert_eq!(config["proxy-groups"][0]["empty-fallback"].as_str(), Some("REJECT"));
+        assert_eq!(config["profile"]["store-selected"].as_bool(), Some(false));
+        assert_eq!(config["bind-address"].as_str(), Some("127.0.0.1"));
+        assert_eq!(config["allow-lan"].as_bool(), Some(false));
+        assert!(config.get("tun").is_none());
+        assert!(config.get("geodata-mode").is_none());
+        let invalid: Value = serde_yaml_ng::from_str("{name: DIRECT, type: direct}").unwrap();
+        assert!(generate_for_proxy_ingress(&Settings::default(), vec![invalid]).is_err());
     }
     #[test]
     fn direct_games_and_domestic_rules_precede_dev_app_and_default_is_direct() {

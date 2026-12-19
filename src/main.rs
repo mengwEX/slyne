@@ -13,7 +13,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use config::Settings;
 use std::{
-    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
+    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket},
     path::PathBuf,
     process::{Command, Stdio},
     sync::{
@@ -136,6 +136,13 @@ fn execute_with(args: Args, mut managed: Option<&mut managed_listener::Host<'_>>
     };
     let mut settings: Settings = toml::from_str(&file)
         .map_err(|_| anyhow::anyhow!("relay.toml 无法解析，请检查键名、引号和数组"))?;
+    let ingress_port = managed.as_ref().and_then(|h| h.ingress_port());
+    let scope = managed.as_ref().map_or(managed_listener::Scope::Local, |h| h.scope());
+    if let Some(port) = ingress_port {
+        ensure!(port >= 1024, "invalid_proxy_ingress_port");
+        ensure!(port != settings.port, "proxy_ingress_requires_distinct_port");
+        settings.port = port;
+    }
     if let Cmd::Browser { action } = &args.cmd {
         let (profile, hostname) = match action {
             BrowserCmd::Pac { profile } => (profile, None),
@@ -203,6 +210,10 @@ fn execute_with(args: Args, mut managed: Option<&mut managed_listener::Host<'_>>
     ensure!(!tun || check || cfg!(windows), "TUN 运行只在 Windows 开放");
     if !check {
         drop(TcpListener::bind(socket).context("监听端口已占用，请更换 relay.toml 的 port")?);
+        if ingress_port.is_some() {
+            // Never advertise a TCP-only startup just because its UDP port was occupied.
+            drop(UdpSocket::bind(socket).context("proxy_ingress_udp_port_busy")?);
+        }
     }
     let (nodes, skipped, roster) = if live_switch {
         let (nodes, picked, roster) = sources::live_snapshot(&config_path)?;
@@ -215,7 +226,11 @@ fn execute_with(args: Args, mut managed: Option<&mut managed_listener::Host<'_>>
                 (vec![node], 0, None)
             }
             None => {
-                let (nodes, skipped) = config::load_nodes(&settings)?;
+                let (nodes, skipped) = if ingress_port.is_some() {
+                    config::load_nodes_for_proxy_ingress(&settings)?
+                } else {
+                    config::load_nodes(&settings)?
+                };
                 (nodes, skipped, None)
             }
         }
@@ -233,15 +248,17 @@ fn execute_with(args: Args, mut managed: Option<&mut managed_listener::Host<'_>>
     if let Some(h) = managed.as_mut() {
         h.accept_profile(profile)?;
     }
-    let mut yaml = match profile {
-        Some(profile) => config::generate_for_browser(&settings, nodes, tun, Some(profile))?,
-        None => config::generate(&settings, nodes, tun)?,
+    let mut yaml = match (ingress_port, profile) {
+        (Some(_), None) => config::generate_for_proxy_ingress(&settings, nodes)?,
+        (None, Some(profile)) => config::generate_for_browser(&settings, nodes, tun, Some(profile))?,
+        (None, None) => config::generate(&settings, nodes, tun)?,
+        _ => anyhow::bail!("invalid_proxy_ingress_scope"),
     };
     if roster.is_some() {
         yaml = live_nodes::config(yaml)?;
     }
     let diagnostics = (observe || roster.is_some())
-        .then(|| diagnostics::Session::prepare(&config_path, &mut yaml, observe, roster)).transpose()?;
+        .then(|| diagnostics::Session::prepare(&config_path, &mut yaml, observe, roster, scope)).transpose()?;
     let dir = tempfile::Builder::new().prefix("relay-rs-").tempdir()?;
     let cfg = dir.path().join("relay-generated.yaml");
     std::fs::write(&cfg, yaml)?;
@@ -288,6 +305,8 @@ fn execute_with(args: Args, mut managed: Option<&mut managed_listener::Host<'_>>
             serde_json::json!({"schema":1,"ok":true,"nodes":len,"skipped":skipped,
             "mode":if tun {"tun"} else {"loopback"},"unmatched":"direct","port":settings.port})
         );
+    } else if ingress_port.is_some() {
+        println!("专用代理入口配置通过：代理不可用时拒绝。");
     } else {
         println!("配置通过：{len} 个节点，跳过 {skipped} 个不支持的项；未知流量直连。");
     }

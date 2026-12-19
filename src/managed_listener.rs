@@ -13,6 +13,32 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Local,
+    ProxyIngress,
+}
+
+impl Scope {
+    fn from_port(port: Option<u16>) -> Self {
+        if port.is_some() { Self::ProxyIngress } else { Self::Local }
+    }
+
+    pub(crate) fn suffix(self, suffix: &str) -> String {
+        match self {
+            Self::Local => suffix.into(),
+            Self::ProxyIngress => format!("{suffix}.proxy-ingress"),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Local => "managed_loopback",
+            Self::ProxyIngress => "explicit_proxy_ingress",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
@@ -26,16 +52,16 @@ struct Record {
     #[serde(default)]
     error: Option<String>,
 }
-fn side(p: &Path, suffix: &str) -> Result<PathBuf> {
+fn side(p: &Path, scope: Scope, suffix: &str) -> Result<PathBuf> {
     let mut n = p
         .file_name()
         .context("invalid_listener_profile")?
         .to_os_string();
-    n.push(suffix);
+    n.push(scope.suffix(suffix));
     Ok(p.with_file_name(n))
 }
-fn read(p: &Path) -> Result<Option<Record>> {
-    let f = match File::open(side(p, ".listener.json")?) {
+fn read(p: &Path, scope: Scope) -> Result<Option<Record>> {
+    let f = match File::open(side(p, scope, ".listener.json")?) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
@@ -47,8 +73,8 @@ fn read(p: &Path) -> Result<Option<Record>> {
     ensure!(valid(&r.id), "invalid_listener_session");
     Ok(Some(r))
 }
-fn save(p: &Path, r: &Record) -> Result<()> {
-    crate::desktop::write_private(&side(p, ".listener.json")?, &serde_json::to_vec(r)?)
+fn save(p: &Path, scope: Scope, r: &Record) -> Result<()> {
+    crate::desktop::write_private(&side(p, scope, ".listener.json")?, &serde_json::to_vec(r)?)
 }
 fn valid(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|v| v.is_ascii_hexdigit())
@@ -60,20 +86,20 @@ fn token() -> Result<String> {
         .map_err(|_| anyhow::anyhow!("listener_entropy_unavailable"))?;
     Ok(v.iter().map(|b| format!("{b:02x}")).collect())
 }
-fn lock(p: &Path, suffix: &str) -> Result<File> {
+fn lock(p: &Path, scope: Scope, suffix: &str) -> Result<File> {
     fs::create_dir_all(p.parent().context("invalid_listener_profile")?)?;
     let f = OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(side(p, suffix)?)?;
+        .open(side(p, scope, suffix)?)?;
     f.try_lock()
         .map_err(|_| anyhow::anyhow!("listener_operation_busy"))?;
     Ok(f)
 }
-fn held(p: &Path) -> Result<bool> {
-    let f = match File::open(side(p, ".listener-owner.lock")?) {
+fn held(p: &Path, scope: Scope) -> Result<bool> {
+    let f = match File::open(side(p, scope, ".listener-owner.lock")?) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),
@@ -84,11 +110,11 @@ fn held(p: &Path) -> Result<bool> {
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }
-fn stop_path(p: &Path) -> Result<PathBuf> {
-    side(p, ".listener-stop")
+fn stop_path(p: &Path, scope: Scope) -> Result<PathBuf> {
+    side(p, scope, ".listener-stop")
 }
-fn cancelled(p: &Path, id: &str) -> bool {
-    let Ok(path) = stop_path(p) else { return true };
+fn cancelled(p: &Path, scope: Scope, id: &str) -> bool {
+    let Ok(path) = stop_path(p, scope) else { return true };
     let Ok(file) = File::open(path) else {
         return false;
     };
@@ -99,13 +125,25 @@ pub struct Host<'a> {
     p: &'a Path,
     r: Record,
     expected: Option<String>,
+    ingress_port: Option<u16>,
     _lock: File,
 }
 impl Host<'_> {
+    pub(crate) fn scope(&self) -> Scope {
+        Scope::from_port(self.ingress_port)
+    }
+    pub(crate) fn ingress_port(&self) -> Option<u16> {
+        self.ingress_port
+    }
     pub fn cancelled(&self) -> bool {
-        cancelled(self.p, &self.r.id)
+        cancelled(self.p, self.scope(), &self.r.id)
     }
     pub fn accept_profile(&mut self, profile: Option<&crate::browser::Profile>) -> Result<()> {
+        if self.scope() == Scope::ProxyIngress {
+            ensure!(profile.is_none(), "invalid_proxy_ingress_scope");
+            self.r.revision = Some(crate::config::PROXY_INGRESS_REVISION.into());
+            return Ok(());
+        }
         self.r.revision = profile
             .map(|p| crate::profile_ops::revision(&p.clone().normalized()?))
             .transpose()?;
@@ -122,7 +160,7 @@ impl Host<'_> {
         self.r.phase = "ready".into();
         self.r.port = port;
         self.r.controller = controller;
-        save(self.p, &self.r)
+        save(self.p, self.scope(), &self.r)
     }
 }
 pub fn serve(
@@ -130,9 +168,12 @@ pub fn serve(
     id: String,
     browser: Option<String>,
     expected: Option<String>,
+    ingress_port: Option<u16>,
 ) -> Result<Value> {
     ensure!(valid(&id), "invalid_listener_session");
-    let owner = lock(p, ".listener-owner.lock")?;
+    ensure!(ingress_port.is_none() || (browser.is_none() && expected.is_none()), "invalid_proxy_ingress_scope");
+    let scope = Scope::from_port(ingress_port);
+    let owner = lock(p, scope, ".listener-owner.lock")?;
     let mut h = Host {
         p,
         r: Record {
@@ -145,14 +186,15 @@ pub fn serve(
             revision: None,
         },
         expected,
+        ingress_port,
         _lock: owner,
     };
-    save(p, &h.r)?;
+    save(p, scope, &h.r)?;
     let outcome = (|| {
         ensure!(!h.cancelled(), "listener_cancelled");
         #[cfg(windows)]
         bind_windows_job()?;
-        let live = crate::sources::configured(p)?;
+        let live = scope == Scope::Local && crate::sources::configured(p)?;
         crate::execute_with(
             crate::Args {
                 config: Some(p.into()),
@@ -174,13 +216,20 @@ pub fn serve(
         .filter(|_| !stopped)
         .map(|e| reason(e).into());
     h.r.controller.clear();
-    save(p, &h.r)?;
+    save(p, scope, &h.r)?;
     outcome?;
     Ok(json!({"schema":1,"ok":true}))
 }
 // Never expose filesystem paths, upstream credentials or unreviewed engine errors.
 fn reason(e: &anyhow::Error) -> &'static str {
     let s = e.to_string();
+    match s.as_str() {
+        "proxy_ingress_requires_distinct_port" => return "proxy_ingress_requires_distinct_port",
+        "invalid_proxy_ingress_port" => return "invalid_proxy_ingress_port",
+        "proxy_ingress_udp_port_busy" => return "proxy_ingress_udp_port_busy",
+        "proxy_ingress_policy_unverified" => return "proxy_ingress_policy_unverified",
+        _ => (),
+    }
     if s == "browser_profile_changed" {
         "browser_profile_changed"
     } else if s.contains("监听端口已占用") {
@@ -201,10 +250,14 @@ fn reason(e: &anyhow::Error) -> &'static str {
         "listener_start_failed"
     }
 }
-fn view(p: &Path) -> Result<Value> {
-    let owner = held(p)?;
-    let r = read(p)?;
-    let mut v = json!({"scope":"managed_loopback","state":"stopped","running":false,"app_capture":false,"tun":false});
+fn unavailable(scope: Scope, phase: &str) -> Value {
+    json!({"scope":scope.label(),"state":phase,"running":false,"app_capture":false,"tun":false})
+}
+
+fn view(p: &Path, scope: Scope) -> Result<Value> {
+    let owner = held(p, scope)?;
+    let r = read(p, scope)?;
+    let mut v = unavailable(scope, "stopped");
     let Some(r) = r else {
         if owner {
             v["state"] = json!("starting")
@@ -218,7 +271,7 @@ fn view(p: &Path) -> Result<Value> {
             _ => "stopped",
         }
     } else if r.phase == "ready" && r.port > 0 && r.controller.len() == 64 {
-        if crate::diagnostics::verify_listener(p, &r.controller, r.port) {
+        if crate::diagnostics::verify_listener(p, scope, &r.controller, r.port) {
             "running"
         } else {
             "unverified"
@@ -232,12 +285,18 @@ fn view(p: &Path) -> Result<Value> {
     v["running"] = json!(s == "running");
     if owner {
         v["session"] = json!(r.id);
-        v["browser_profile"] = json!(r.browser);
-        v["browser_revision"] = json!(r.revision);
+        if scope == Scope::Local {
+            v["browser_profile"] = json!(r.browser);
+            v["browser_revision"] = json!(r.revision);
+        }
     }
     if s == "running" {
         v["host"] = json!("127.0.0.1");
         v["port"] = json!(r.port);
+        if scope == Scope::ProxyIngress {
+            v["policy_revision"] = json!(r.revision);
+            v["default_route"] = json!("proxy_or_reject");
+        }
     }
     if s == "failed" {
         v["error"] = json!(r.error);
@@ -254,8 +313,8 @@ pub(crate) fn with_browser_session<T>(
     f: impl FnOnce(u16) -> Result<T>,
 ) -> Result<T> {
     ensure!(valid(session), "listener_session_changed");
-    let _op = lock(path, ".listener-op.lock")?;
-    let active = view(path)?;
+    let _op = lock(path, Scope::Local, ".listener-op.lock")?;
+    let active = view(path, Scope::Local)?;
     ensure!(
         active["scope"] == "managed_loopback"
             && active["state"] == "running"
@@ -276,16 +335,33 @@ pub(crate) fn with_browser_session<T>(
     f(port)
 }
 pub fn snapshot(p: &Path) -> Value {
-    view(p).unwrap_or_else(|_|json!({"scope":"managed_loopback","state":"unverified","running":false,"app_capture":false,"tun":false}))
+    view(p, Scope::Local).unwrap_or_else(|_| unavailable(Scope::Local, "unverified"))
 }
-fn reply(v: Value) -> Value {
-    json!({"schema":1,"ok":true,"local_listener":v})
+fn reply(scope: Scope, v: Value) -> Value {
+    let key = if scope == Scope::Local { "local_listener" } else { "proxy_ingress" };
+    let mut out = json!({"schema":1,"ok":true});
+    out[key] = v;
+    out
+}
+fn scoped_status(p: &Path, scope: Scope) -> Value {
+    reply(scope, view(p, scope).unwrap_or_else(|_| unavailable(scope, "unverified")))
 }
 pub fn status(p: &Path) -> Value {
-    reply(snapshot(p))
+    scoped_status(p, Scope::Local)
+}
+pub fn ingress_status(p: &Path) -> Value {
+    scoped_status(p, Scope::ProxyIngress)
 }
 pub fn start(p: &Path, browser: Option<String>, expected: Option<String>) -> Result<Value> {
-    let _op = lock(p, ".listener-op.lock")?;
+    start_scoped(p, browser, expected, None)
+}
+pub fn ingress_start(p: &Path, port: u16) -> Result<Value> {
+    ensure!(port >= 1024, "invalid_proxy_ingress_port");
+    start_scoped(p, None, None, Some(port))
+}
+fn start_scoped(p: &Path, browser: Option<String>, expected: Option<String>, ingress_port: Option<u16>) -> Result<Value> {
+    let scope = Scope::from_port(ingress_port);
+    let _op = lock(p, scope, ".listener-op.lock")?;
     if let Some(ref s) = browser {
         ensure!(
             s.len() <= 64
@@ -301,17 +377,21 @@ pub fn start(p: &Path, browser: Option<String>, expected: Option<String>) -> Res
             "invalid_browser_revision"
         );
     }
-    if held(p)? {
-        let v = view(p)?;
+    if held(p, scope)? {
+        let v = view(p, scope)?;
         ensure!(v["state"] == "running", "listener_already_owned");
-        ensure!(
-            v["browser_profile"] == json!(browser),
-            "stop_current_listener_before_switching_policy"
-        );
-        if let Some(rv) = expected {
-            ensure!(v["browser_revision"] == rv, "browser_profile_changed");
+        if let Some(port) = ingress_port {
+            ensure!(v["port"].as_u64() == Some(u64::from(port)), "stop_proxy_ingress_before_changing_port");
+        } else {
+            ensure!(
+                v["browser_profile"] == json!(browser),
+                "stop_current_listener_before_switching_policy"
+            );
+            if let Some(rv) = expected {
+                ensure!(v["browser_revision"] == rv, "browser_profile_changed");
+            }
         }
-        return Ok(reply(v));
+        return Ok(reply(scope, v));
     }
     let id = token()?;
     let mut command = Command::new(std::env::current_exe()?);
@@ -324,6 +404,9 @@ pub fn start(p: &Path, browser: Option<String>, expected: Option<String>) -> Res
     }
     if let Some(s) = expected {
         command.arg("--if-profile-revision").arg(s);
+    }
+    if let Some(port) = ingress_port {
+        command.arg("--proxy-ingress-port").arg(port.to_string());
     }
     command
         .stdin(Stdio::null())
@@ -349,11 +432,11 @@ pub fn start(p: &Path, browser: Option<String>, expected: Option<String>) -> Res
     drop(startup_stdio);
     let start = Instant::now();
     loop {
-        match read(p)? {
+        match read(p, scope)? {
             Some(ref r) if r.id == id && r.phase == "ready" => {
-                let v = view(p)?;
+                let v = view(p, scope)?;
                 if v["state"] == "running" && v["session"] == id {
-                    return Ok(reply(v));
+                    return Ok(reply(scope, v));
                 }
             }
             Some(ref r) if r.id == id && r.phase == "failed" => {
@@ -362,7 +445,7 @@ pub fn start(p: &Path, browser: Option<String>, expected: Option<String>) -> Res
             _ => (),
         }
         if child.try_wait()?.is_some() {
-            let r = read(p)?;
+            let r = read(p, scope)?;
             bail!(
                 "{}",
                 r.filter(|r| r.id == id)
@@ -371,36 +454,43 @@ pub fn start(p: &Path, browser: Option<String>, expected: Option<String>) -> Res
             )
         }
         if start.elapsed() > Duration::from_secs(17) {
-            crate::desktop::write_private(&stop_path(p)?, id.as_bytes())?;
+            crate::desktop::write_private(&stop_path(p, scope)?, id.as_bytes())?;
             bail!("listener_start_timeout_cancelled")
         }
         thread::sleep(Duration::from_millis(90));
     }
 }
 pub fn stop(p: &Path, expected: Option<&str>) -> Result<Value> {
-    let _op = lock(p, ".listener-op.lock")?;
-    if !held(p)? {
-        return Ok(status(p));
+    stop_scoped(p, Scope::Local, expected)
+}
+pub fn ingress_stop(p: &Path, expected: &str) -> Result<Value> {
+    ensure!(valid(expected), "listener_session_changed");
+    stop_scoped(p, Scope::ProxyIngress, Some(expected))
+}
+fn stop_scoped(p: &Path, scope: Scope, expected: Option<&str>) -> Result<Value> {
+    let _op = lock(p, scope, ".listener-op.lock")?;
+    if !held(p, scope)? {
+        return Ok(scoped_status(p, scope));
     }
-    let r = read(p)?.context("listener_starting")?;
+    let r = read(p, scope)?.context("listener_starting")?;
     if let Some(id) = expected {
         ensure!(valid(id) && id == r.id, "listener_session_changed");
     }
-    crate::desktop::write_private(&stop_path(p)?, r.id.as_bytes())?;
+    crate::desktop::write_private(&stop_path(p, scope)?, r.id.as_bytes())?;
     let start = Instant::now();
-    while held(p)? {
+    while held(p, scope)? {
         ensure!(
             start.elapsed() < Duration::from_secs(8),
             "listener_stop_unconfirmed"
         );
         thread::sleep(Duration::from_millis(80));
     }
-    let after = read(p)?.context("listener_stop_unconfirmed")?;
+    let after = read(p, scope)?.context("listener_stop_unconfirmed")?;
     ensure!(
         after.id == r.id && after.phase == "stopped",
         "listener_stop_unconfirmed"
     );
-    Ok(status(p))
+    Ok(scoped_status(p, scope))
 }
 
 #[cfg(windows)]

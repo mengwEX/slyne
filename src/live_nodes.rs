@@ -46,6 +46,13 @@ pub struct Group {
     all: Vec<String>,
 }
 
+impl Group {
+    pub(crate) fn is_proxy_ingress_selector(&self) -> bool {
+        self.name == "DEV" && self.kind == "Selector" && self.empty_fallback == "REJECT"
+            && self.now == "Node-001" && self.all == ["Node-001"]
+    }
+}
+
 impl Roster {
     pub fn new() -> Self {
         Self {

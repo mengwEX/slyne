@@ -1,5 +1,6 @@
 //! Opt-in, pinned loopback observations from a Relay-owned Mihomo session.
 use crate::live_nodes::{self, Apply, Group, Roster};
+use crate::managed_listener::Scope;
 use anyhow::{Context, Result, ensure};
 use reqwest::blocking::{Client, Response};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -39,6 +40,7 @@ pub struct Session {
     endpoint: Endpoint,
     live: Option<Roster>,
     observe: bool,
+    scope: Scope,
     _lock: File,
 }
 fn derived(profile: &Path, suffix: &str) -> Result<PathBuf> {
@@ -85,7 +87,10 @@ fn get(c: &Client, ep: &Endpoint, path: &'static str) -> Result<Response> {
         .error_for_status()?)
 }
 fn read_state(profile: &Path) -> Result<Option<State>> {
-    let f = match File::open(derived(profile, ".observations.json")?) {
+    read_state_scoped(profile, Scope::Local)
+}
+fn read_state_scoped(profile: &Path, scope: Scope) -> Result<Option<State>> {
+    let f = match File::open(derived(profile, &scope.suffix(".observations.json"))?) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
@@ -110,17 +115,18 @@ impl Session {
         yaml: &mut String,
         observe: bool,
         live: Option<Roster>,
+        scope: Scope,
     ) -> Result<Self> {
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(derived(profile, ".observations.lock")?)
+            .open(derived(profile, &scope.suffix(".observations.lock"))?)
             .map_err(|_| anyhow::anyhow!("diagnostics_lock_unavailable"))?;
         lock.try_lock()
             .map_err(|_| anyhow::anyhow!("diagnostics_session_already_owned"))?;
-        let state_path = derived(profile, ".observations.json")?;
+        let state_path = derived(profile, &scope.suffix(".observations.json"))?;
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
             .local_addr()?
             .port();
@@ -155,6 +161,7 @@ impl Session {
             },
             observe,
             live,
+            scope,
             _lock: lock,
         })
     }
@@ -167,12 +174,16 @@ impl Session {
                         roster.aliases.get(&roster.initial).is_some_and(|initial| initial.key == now.key)
                     })
                 }),
+                None if self.scope == Scope::ProxyIngress => is_proxy_ingress_policy(&c, &self.endpoint).unwrap_or(false),
                 None => get(&c, &self.endpoint, "/connections").is_ok(),
             };
             if ready {
                 return save(&self.state_path, Some(&self.endpoint), self.live.as_ref(), self.observe);
             }
             std::thread::sleep(Duration::from_millis(100));
+        }
+        if self.scope == Scope::ProxyIngress {
+            anyhow::bail!("proxy_ingress_policy_unverified")
         }
         anyhow::bail!("diagnostics_owned_controller_unreachable")
     }
@@ -342,6 +353,22 @@ fn read_group(c: &Client, ep: &Endpoint) -> Result<Group> {
     serde_json::from_slice(&bytes).context("invalid_live_node_group")
 }
 
+fn is_proxy_ingress_policy(c: &Client, ep: &Endpoint) -> Result<bool> {
+    let mut bytes = Vec::new();
+    get(c, ep, "/rules")?.take(MAX_GROUP + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= MAX_GROUP, "proxy_ingress_policy_unverified");
+    let doc: Value = serde_json::from_slice(&bytes)?;
+    let valid_rules = doc["rules"].as_array().is_some_and(|rules| {
+        let expected = crate::config::PROXY_INGRESS_TARGETS;
+        rules.len() == expected.len() && rules.iter().zip(expected).all(|(r, proxy)| {
+            r["type"].as_str() == Some("Match")
+                && r["proxy"].as_str() == Some(proxy)
+                && r["extra"]["disabled"].as_bool() != Some(true)
+        })
+    });
+    Ok(valid_rules && read_group(c, ep)?.is_proxy_ingress_selector())
+}
+
 pub fn node_status(profile: &Path) -> Value {
     let reply = (|| -> Result<Value> {
         let Some(state) = read_state(profile)? else {
@@ -436,9 +463,9 @@ pub fn sample(profile: &Path, logs: bool) -> Value {
 }
 
 /// Short authenticated proof of the exact managed controller, not an open-port test.
-pub fn verify_listener(profile: &Path, id: &str, port: u16) -> bool {
+pub fn verify_listener(profile: &Path, scope: Scope, id: &str, port: u16) -> bool {
     (|| -> Result<bool> {
-        let Some(ep) = read_state(profile)?.and_then(|s| s.endpoint) else {
+        let Some(ep) = read_state_scoped(profile, scope)?.and_then(|s| s.endpoint) else {
             return Ok(false);
         };
         if session_id(&ep) != id {
@@ -451,9 +478,14 @@ pub fn verify_listener(profile: &Path, id: &str, port: u16) -> bool {
             .read_to_end(&mut b)?;
         ensure!(b.len() as u64 <= MAX_SNAPSHOT, "invalid_listener_config");
         let cfg: Value = serde_json::from_slice(&b)?;
-        Ok(cfg["mixed-port"].as_u64() == Some(port as u64)
+        let local = cfg["mixed-port"].as_u64() == Some(port as u64)
             && cfg["allow-lan"].as_bool() == Some(false)
-            && cfg["tun"]["enable"].as_bool() != Some(true))
+            && cfg["tun"]["enable"].as_bool() != Some(true);
+        if scope == Scope::Local || !local {
+            return Ok(local);
+        }
+        Ok(cfg["mode"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("rule"))
+            && is_proxy_ingress_policy(&c, &ep)?)
     })()
     .unwrap_or(false)
 }
