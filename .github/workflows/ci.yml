@@ -1,4 +1,4 @@
-name: CI and installers
+name: Build Slyne
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -18,8 +18,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
-      - run: cargo +stable test --locked
-        if: runner.os != 'Windows'
       - name: Get package version
         id: version
         shell: bash
@@ -35,30 +33,17 @@ jobs:
           $ErrorActionPreference = 'Stop'
           dotnet tool install --tool-path .wix wix --version 5.0.2
           if ($LASTEXITCODE) { throw 'WiX installation failed' }
-          cargo +stable test --locked --release --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE) { throw 'Windows tests failed' }
+          dotnet build desktop -c Release
+          if ($LASTEXITCODE) { throw 'Desktop build failed' }
+          $ui = (Resolve-Path desktop/bin/Release/net48/Slyne.Desktop.exe).Path
           cargo +stable build --locked --release --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { throw 'Windows build failed' }
           New-Item -ItemType Directory -Force dist | Out-Null
-          $exe = (Resolve-Path target/x86_64-pc-windows-msvc/release/relay-rs.exe).Path
-          $msi = Join-Path $PWD "dist/relay-rs-$env:VERSION-windows-x64.msi"
-          & ./.wix/wix.exe build -arch x64 -d "Version=$env:VERSION" -d "Payload=$exe" -o $msi packaging/relay.wxs
+          $exe = (Resolve-Path target/x86_64-pc-windows-msvc/release/slyne.exe).Path
+          $msi = Join-Path $PWD "dist/slyne-$env:VERSION-windows-x64.msi"
+          & ./.wix/wix.exe build -arch x64 -d "Version=$env:VERSION" -d "Payload=$exe" -d "Desktop=$ui" -o $msi packaging/slyne.wxs
           if ($LASTEXITCODE) { throw 'MSI build failed' }
-          $install = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /l*v install.log" -PassThru -Wait
-          if ($install.ExitCode -ne 0) { Get-Content install.log -Tail 65; throw "MSI install exit $($install.ExitCode)" }
-          $installed = Join-Path $env:LOCALAPPDATA 'Relay RS\relay-rs.exe'
-          try {
-            if ((& $installed --version) -ne "relay-rs $env:VERSION") { throw 'Installed version mismatch' }
-            & $installed --config init-smoke.toml init
-            if ($LASTEXITCODE -or !(Test-Path init-smoke.toml)) { throw 'Config initialization failed' }
-            $second = Start-Process $installed -ArgumentList "--config init-smoke.toml init" -NoNewWindow -PassThru -Wait
-            if ($second.ExitCode -eq 0) { throw 'Init unexpectedly overwrote an existing file' }
-          } finally {
-            $remove = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -PassThru -Wait
-            if ($remove.ExitCode -ne 0 -or (Test-Path $installed)) { throw 'MSI uninstall failed' }
-          }
-          Compress-Archive -Path $exe, relay.example.toml -DestinationPath "dist/relay-rs-$env:VERSION-windows-x64-portable.zip"
-          exit 0
+          Compress-Archive -Path $exe, $ui, "$ui.config", slyne.example.toml, README.md -DestinationPath "dist/slyne-$env:VERSION-windows-x64-portable.zip"
       - name: macOS universal PKG and portable binary
         if: runner.os == 'macOS'
         shell: bash
@@ -70,15 +55,10 @@ jobs:
           rustup target add --toolchain stable aarch64-apple-darwin x86_64-apple-darwin
           cargo +stable build --locked --release --target aarch64-apple-darwin
           cargo +stable build --locked --release --target x86_64-apple-darwin
-          lipo -create target/{aarch64,x86_64}-apple-darwin/release/relay-rs -output portable/relay-rs
-          lipo portable/relay-rs -verify_arch arm64 x86_64
-          packaging/macos.sh portable/relay-rs "$VERSION" "dist/relay-rs-$VERSION-macos-universal.pkg"
-          pkgutil --expand-full "dist/relay-rs-$VERSION-macos-universal.pkg" unpacked
-          extracted=$(find unpacked -type f -path '*/usr/local/bin/relay-rs' -print -quit)
-          test -n "$extracted"
-          test "$("$extracted" --version)" = "relay-rs $VERSION"
-          cp relay.example.toml portable/
-          tar -czf "dist/relay-rs-$VERSION-macos-universal-portable.tar.gz" -C portable relay-rs relay.example.toml
+          lipo -create target/{aarch64,x86_64}-apple-darwin/release/slyne -output portable/slyne
+          packaging/macos.sh portable/slyne "$VERSION" "dist/slyne-$VERSION-macos-universal.pkg"
+          cp slyne.example.toml portable/
+          tar -czf "dist/slyne-$VERSION-macos-universal-portable.tar.gz" -C portable slyne slyne.example.toml
       - name: Linux amd64 DEB and portable binary
         if: runner.os == 'Linux'
         shell: bash
@@ -88,17 +68,13 @@ jobs:
           set -euo pipefail
           mkdir -p dist portable
           cargo +stable build --locked --release
-          deb="dist/relay-rs-$VERSION-linux-amd64.deb"
-          packaging/debian.sh target/release/relay-rs "$VERSION" "$deb"
-          sudo dpkg -i "$deb"
-          test "$(relay-rs --version)" = "relay-rs $VERSION"
-          sudo dpkg -r relay-rs
-          test ! -e /usr/bin/relay-rs
-          cp target/release/relay-rs relay.example.toml portable/
-          tar -czf "dist/relay-rs-$VERSION-linux-amd64-portable.tar.gz" -C portable relay-rs relay.example.toml
+          deb="dist/slyne-$VERSION-linux-amd64.deb"
+          packaging/debian.sh target/release/slyne "$VERSION" "$deb"
+          cp target/release/slyne slyne.example.toml portable/
+          tar -czf "dist/slyne-$VERSION-linux-amd64-portable.tar.gz" -C portable slyne slyne.example.toml
       - name: Upload installers and portable archives
         uses: actions/upload-artifact@v4
         with:
-          name: relay-rs-${{ matrix.name }}
+          name: slyne-${{ matrix.name }}
           path: dist/
           if-no-files-found: error

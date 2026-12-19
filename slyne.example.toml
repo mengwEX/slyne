@@ -1,0 +1,38 @@
+# Slyne · 编辑代理商后，取消注释要启用的应用。没有应用时不会启动。
+core = 'mihomo'
+proxifyre = 'C:\Tools\ProxiFyre\ProxiFyre.exe'
+port = 17891
+
+[[providers]]
+name = '本地代理'
+manual = [{type = 'socks5', server = '127.0.0.1', port = 1080, udp = true}]
+
+[[providers]]
+name = '工作订阅'
+# 也可以删掉 subscription_file，改用 subscription_env = 'SLYNE_SUBSCRIPTION_WORK'
+subscription_file = 'C:\Tools\subscription.yaml'
+select_node = 1
+# bootstrap_proxy = 'http://127.0.0.1:7890'
+
+[[rule_sets]]
+name = '浏览器'
+proxy = ['example.com']
+direct = ['intranet.example.com']
+fallback = 'direct'
+
+# 不指定 rule_set 的应用使用全局策略。
+# [[apps]]
+# path = 'D:\Apps\Codex\Codex.exe'
+# include_children = true
+# provider = '本地代理'
+
+# [[apps]]
+# path = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+# provider = '本地代理'
+# rule_set = '浏览器'
+
+# [[apps]]
+# path = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+# provider = '工作订阅'
+# node = 'Tokyo'   # 按订阅中的节点名称选择，省略时使用 select_node
+# rule_set = '浏览器'

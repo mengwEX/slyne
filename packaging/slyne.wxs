@@ -1,0 +1,28 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Slyne" Manufacturer="Meng Wang"
+           Version="$(var.Version)" UpgradeCode="baa7ba5b-8e28-4f8b-89e4-cc9293212f0f"
+           Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Slyne is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramMenuFolder"/>
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Slyne">
+        <Component Id="SlyneCommand" Guid="c3b4a55c-4ef9-4fbf-8141-0ff86505f196">
+          <File Id="SlyneExe" Source="$(var.Payload)" />
+          <File Id="SlyneDesktop" Source="$(var.Desktop)" />
+          <File Id="DesktopConfig" Source="$(var.Desktop).config" />
+          <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Slyne"
+                    Target="[#SlyneDesktop]" WorkingDirectory="INSTALLFOLDER"/>
+          <RegistryValue Root="HKCU" Key="Software\Slyne" Name="InstallFolder"
+                         Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+          <Environment Id="SlynePath" Name="PATH" Value="[INSTALLFOLDER]" Part="last"
+                       Action="set" System="no" Permanent="no"/>
+          <RemoveFolder Id="RemoveSlyneDir" On="uninstall" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Slyne" Title="Slyne">
+      <ComponentRef Id="SlyneCommand" />
+    </Feature>
+  </Package>
+</Wix>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<nlog xmlns="http://www.nlog-project.org/schemas/NLog.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <targets>
+    <target name="startup" xsi:type="File" fileName="${basedir}/startup.log" layout="${message}" />
+  </targets>
+  <rules>
+    <logger name="*" level="Info" writeTo="startup">
+      <filters defaultAction="Ignore">
+        <when condition="starts-with('${message}', 'Successfully associated ') or starts-with('${message}', 'includeChildren is set for ') or contains('${message}', 'Process tree tracking for includeChildren rules is running') or contains('${message}', 'Child-process inheritance (includeChildren) is DISABLED') or contains('${message}', 'ETW session stopped unexpectedly') or equals('${message}', 'ProxiFyre Service is running...')" action="Log" />
+      </filters>
+    </logger>
+  </rules>
+</nlog>

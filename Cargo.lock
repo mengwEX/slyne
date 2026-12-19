@@ -804,21 +804,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "relay-rs"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "clap",
- "ctrlc",
- "reqwest",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "tempfile",
- "toml",
-]
-
-[[package]]
 name = "reqwest"
 version = "0.12.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1026,6 +1011,24 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "slyne"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "ctrlc",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "toml",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "smallvec"

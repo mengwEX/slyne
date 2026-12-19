@@ -1,7 +1,17 @@
 /target/
+/dist/
+/.wix/
+/desktop/bin/
+/desktop/obj/
+/desktop/*_wpftmp.csproj
+/slyne.toml
+/slyne.json
 /relay.toml
 /.relay/
 /subscription*.yaml
+/subscription*.yml
 /.env
 *.exe
 *.zip
+*.msi
+*.wixpdb

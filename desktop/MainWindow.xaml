@@ -1,0 +1,347 @@
+<Window x:Class="Slyne.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Slyne" Icon="Slyne.ico" Width="1030" Height="714"
+ MinWidth="860" MinHeight="600" Background="#F6F7FB" WindowStartupLocation="CenterScreen"
+ FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" Foreground="{StaticResource Ink}"
+ UseLayoutRounding="True" TextOptions.TextFormattingMode="Display" PreviewKeyDown="Keys">
+ <WindowChrome.WindowChrome><WindowChrome CaptionHeight="68" GlassFrameThickness="0" ResizeBorderThickness="6" CornerRadius="0"/></WindowChrome.WindowChrome>
+ <Grid x:Name="Frame" Background="#F6F7FB">
+  <Grid.RowDefinitions><RowDefinition Height="70"/><RowDefinition/><RowDefinition Height="45"/></Grid.RowDefinitions>
+  <Border Background="White" BorderBrush="#E6E7F0" BorderThickness="0,0,0,1">
+   <Grid>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="33,0,0,0" VerticalAlignment="Center">
+     <Border Width="33" Height="33" CornerRadius="10">
+      <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#8D76FF"/><GradientStop Color="#3B47DB" Offset="1"/></LinearGradientBrush></Border.Background>
+      <Path Data="M25,9 H14 C7,9 6,16 13,16 H20 C27,16 26,24 19,24 H8" Stroke="White" StrokeThickness="3.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+     </Border>
+     <TextBlock Text="Slyne" Margin="9,-2,0,0" Foreground="#181925" FontWeight="Bold" FontSize="24"/>
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True">
+     <RadioButton x:Name="Home" Style="{StaticResource Nav}" Tag="&#xECA5;" Content="应用代理" Checked="Navigate"/>
+     <RadioButton x:Name="Library" Style="{StaticResource Nav}" Tag="&#xE8FD;" Content="规则集" Checked="Navigate"/>
+     <RadioButton x:Name="Node" Style="{StaticResource Nav}" Tag="&#xE774;" Content="代理商" Checked="Navigate"/>
+     <RadioButton x:Name="Setup" Style="{StaticResource Nav}" Tag="&#xE713;" Content="运行设置" Checked="Navigate"/>
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,15,0" WindowChrome.IsHitTestVisibleInChrome="True">
+     <Button Style="{StaticResource Chrome}" Click="Minimize" Content="&#xE921;" ToolTip="最小化"/>
+     <Button Style="{StaticResource Chrome}" Click="Maximize" Content="&#xE922;" ToolTip="最大化或还原"/>
+     <Button Style="{StaticResource Chrome}" Click="ToTray" Content="&#xE8BB;" ToolTip="隐藏到托盘"/>
+    </StackPanel>
+   </Grid>
+  </Border>
+  <DockPanel Grid.Row="2" Margin="35,0" VerticalAlignment="Center">
+   <TextBlock DockPanel.Dock="Right" x:Name="Version" Foreground="#8C91A3" FontSize="12"/>
+   <Ellipse Width="7" Height="7" x:Name="Lamp" Margin="0,0,8,0"/>
+   <TextBlock x:Name="SideStatus" Foreground="#70778C" FontSize="12"/>
+   <TextBlock x:Name="Footer" Foreground="#8C91A3" FontSize="12" Margin="18,0,0,0"/>
+  </DockPanel>
+  <Grid Grid.Row="1" Margin="32,24,32,0">
+   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+   <DockPanel x:Name="PageHeader" Margin="0,0,0,22">
+    <Button x:Name="AddButton" DockPanel.Dock="Right" Style="{StaticResource Primary}" VerticalAlignment="Center" Click="Add">
+     <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE710;" VerticalAlignment="Center" Margin="0,0,9,0"/><TextBlock x:Name="AddLabel"/></StackPanel>
+    </Button>
+    <StackPanel>
+     <TextBlock x:Name="PageTitle" FontSize="25" FontWeight="SemiBold"/>
+     <TextBlock x:Name="PageDesc" Style="{StaticResource Sub}" Margin="0,5,12,0"/>
+    </StackPanel>
+   </DockPanel>
+   <Border Grid.Row="1" Background="#FFF1DB" CornerRadius="8" Margin="0,0,0,12" x:Name="Notice" Visibility="Collapsed">
+    <DockPanel Margin="13,5,6,5">
+     <Button DockPanel.Dock="Right" Content="✕" Style="{StaticResource Ghost}" Click="Dismiss"/>
+     <TextBlock x:Name="Message" FontSize="13" Foreground="#80542B" TextWrapping="Wrap" VerticalAlignment="Center"/>
+    </DockPanel>
+   </Border>
+   <Grid x:Name="AppsPage" Grid.Row="2">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+    <Border Style="{StaticResource Card}" BorderBrush="#E0E0F8" Margin="0,0,0,20" Height="106">
+     <Border.Background>
+      <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.25">
+       <GradientStop Color="White"/><GradientStop Color="#FAFAFF" Offset=".34"/>
+       <GradientStop Color="#EDEAFF" Offset=".67"/><GradientStop Color="#DFE5FF" Offset="1"/>
+      </LinearGradientBrush>
+     </Border.Background>
+     <Grid>
+      <Canvas x:Name="Streams" Width="520" Height="104" HorizontalAlignment="Right" Margin="0,0,5,0" IsHitTestVisible="False" ClipToBounds="True"/>
+      <DockPanel Margin="24,0">
+       <Button x:Name="Power" Background="#191B2A" Style="{StaticResource Primary}" Click="Toggle" VerticalAlignment="Center" DockPanel.Dock="Right">
+        <StackPanel Orientation="Horizontal">
+         <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7E8;" Margin="0,0,9,0" VerticalAlignment="Center" FontSize="15"/>
+         <TextBlock x:Name="PowerText"/>
+        </StackPanel>
+       </Button>
+       <Button x:Name="ApplyNow" DockPanel.Dock="Right" Click="ApplyChanges" Style="{StaticResource Primary}" VerticalAlignment="Center" Content="应用更改" Visibility="Collapsed" Margin="0,0,10,0"/>
+       <Grid Width="58" Height="58" Margin="0,0,18,0">
+        <Ellipse Fill="#F1F0FF" Stroke="#E5E2FC"/>
+        <Path Stroke="#5849E7" StrokeThickness="2.1" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+              Data="M14,24 L29,16 44,24 29,32 Z M15,30 L29,38 43,30 M15,36 L29,44 43,36"/>
+       </Grid>
+       <StackPanel VerticalAlignment="Center" Margin="0,0,15,0">
+        <TextBlock x:Name="StateTitle" FontSize="21" FontWeight="SemiBold"/>
+        <TextBlock x:Name="StateDetail" Margin="0,6,0,0" TextTrimming="CharacterEllipsis" FontSize="13" Foreground="#686D84"/>
+       </StackPanel>
+      </DockPanel>
+     </Grid>
+    </Border>
+    <Border Grid.Row="1" Style="{StaticResource Card}">
+     <Grid>
+      <Grid.RowDefinitions><RowDefinition Height="78"/><RowDefinition Height="36"/><RowDefinition/></Grid.RowDefinitions>
+      <DockPanel Margin="24,0">
+       <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" Click="Add" VerticalAlignment="Center" Height="38" Padding="17,0">
+        <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE710;" VerticalAlignment="Center" Margin="0,0,9,0"/><TextBlock Text="添加应用"/></StackPanel>
+       </Button>
+       <Grid Width="204" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,12,0">
+        <TextBox x:Name="Search" Background="#FAFAFE" Padding="35,8,8,8" Height="38" TextChanged="SearchChanged" AutomationProperties.Name="搜索应用"/>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False" Margin="13,0">
+         <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Foreground="#808599" FontSize="13" VerticalAlignment="Center"/>
+         <TextBlock x:Name="SearchHint" Text="搜索应用" FontSize="13" Foreground="#858A9D" Margin="9,0,0,0"/>
+        </StackPanel>
+       </Grid>
+       <StackPanel Orientation="Horizontal">
+        <TextBlock Text="应用列表" Style="{StaticResource Heading}" FontSize="19"/>
+        <Border Background="#F0F0F8" CornerRadius="7" Padding="8,2" VerticalAlignment="Center" Margin="10,0,0,0">
+         <TextBlock x:Name="Count" FontSize="12" FontWeight="SemiBold" Foreground="#666C82"/>
+        </Border>
+       </StackPanel>
+      </DockPanel>
+      <Border Grid.Row="1" Background="#F8F9FD" BorderBrush="#EFF0F7" BorderThickness="0,1">
+       <Grid Margin="26,0,18,0" VerticalAlignment="Center" TextElement.Foreground="#74798C" TextElement.FontSize="12">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="1.7*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="1.05*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="72"/><ColumnDefinition Width="40"/></Grid.ColumnDefinitions>
+        <TextBlock Text="应用名称"/><TextBlock Grid.Column="1" Margin="10,0,0,0" Text="代理商"/><TextBlock Grid.Column="2" Margin="10,0,0,0" Text="节点"/><TextBlock Grid.Column="3" Margin="10,0,0,0" Text="代理策略"/><TextBlock Grid.Column="4" Text="启用" HorizontalAlignment="Center"/>
+       </Grid>
+      </Border>
+      <ListBox Grid.Row="2" x:Name="Rows" Style="{StaticResource Rows}" Margin="0,0,0,10">
+       <ListBox.ItemTemplate><DataTemplate>
+        <Border BorderThickness="0,0,0,1" BorderBrush="#EFF0F6" Padding="20,0,16,0" Height="76">
+         <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="1.7*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="1.05*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="72"/><ColumnDefinition Width="40"/></Grid.ColumnDefinitions>
+          <Button Style="{StaticResource Ghost}" Click="Edit" Padding="6,9,12,9" HorizontalContentAlignment="Stretch" ToolTip="{Binding Path}">
+           <DockPanel>
+            <Image Width="34" Height="34" Margin="0,0,15,0" Source="{Binding Icon}" RenderOptions.BitmapScalingMode="HighQuality"/>
+            <StackPanel>
+             <TextBlock Text="{Binding Name}" Foreground="{StaticResource Ink}" TextTrimming="CharacterEllipsis" FontSize="14"/>
+             <TextBlock Text="{Binding Detail}" Margin="0,4,0,0" Foreground="#84899D" FontWeight="Normal" FontSize="12" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+           </DockPanel>
+          </Button>
+          <ComboBox Grid.Column="1" Style="{StaticResource InlineChoice}" Tag="&#xE774;" ItemsSource="{Binding ProviderChoices}" SelectedItem="{Binding Provider, Mode=OneWay}" DropDownClosed="PickProvider" AutomationProperties.Name="代理商"/>
+          <ComboBox Grid.Column="2" Style="{StaticResource InlineChoice}" Tag="&#xE839;" ItemsSource="{Binding NodeChoices}" SelectedItem="{Binding Node, Mode=OneWay}" DropDownClosed="PickNode" AutomationProperties.Name="节点" ToolTip="{Binding Node}"/>
+          <ComboBox Grid.Column="3" Style="{StaticResource InlineChoice}" Tag="{Binding Glyph}" ItemsSource="{Binding RuleChoices}" SelectedItem="{Binding Mode, Mode=OneWay}" DropDownClosed="PickPolicy" AutomationProperties.Name="代理策略"/>
+          <CheckBox Grid.Column="4" HorizontalAlignment="Center" IsChecked="{Binding Enabled,Mode=OneWay}" Click="Flip" Style="{StaticResource Switch}" ToolTip="启用或停用" AutomationProperties.Name="启用或停用"/>
+          <Grid Grid.Column="5">
+           <Button Style="{StaticResource Ghost}" Padding="4,10" FontSize="17" Content="&#xE712;" FontFamily="Segoe MDL2 Assets" Click="Edit" ToolTip="编辑应用" Visibility="{Binding EditVisible}"/>
+           <Button Style="{StaticResource Ghost}" Click="Launch" Visibility="{Binding LaunchVisible}" ToolTip="启动独立浏览器或支持代理变量的应用" Content="&#xE8A7;" FontFamily="Segoe MDL2 Assets"/>
+          </Grid>
+         </Grid>
+        </Border>
+       </DataTemplate></ListBox.ItemTemplate>
+      </ListBox>
+      <StackPanel x:Name="Empty" Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center">
+       <Grid Height="66" Margin="0,0,0,12">
+        <Border Width="54" Height="53" Background="#E2DFFF" CornerRadius="14" RenderTransformOrigin=".5,.5">
+         <Border.RenderTransform><RotateTransform Angle="-15"/></Border.RenderTransform>
+        </Border>
+        <Border Width="53" Height="53" Background="#F3F2FF" CornerRadius="14" BorderThickness="1" BorderBrush="#BCB9F7" Margin="16,8,0,0">
+         <Path Data="M0,0 H9 V9 H0 Z M15,0 H24 V9 H15 Z M0,15 H9 V24 H0 Z M15,19.5 H24 M19.5,15 V24" Stroke="#584DE7" StrokeThickness="2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+       </Grid>
+       <TextBlock HorizontalAlignment="Center" x:Name="EmptyTitle" Style="{StaticResource Heading}"/>
+       <TextBlock HorizontalAlignment="Center" x:Name="EmptyDesc" Style="{StaticResource Sub}" Margin="0,8,0,16"/>
+       <StackPanel x:Name="EmptyActions" Orientation="Horizontal" HorizontalAlignment="Center">
+        <Button x:Name="QuickPick" Click="PickFile" Content="选择 EXE 文件" Margin="0,0,10,0"/>
+        <Button x:Name="EmptyButton" Click="Add" Content="从运行中选择"/>
+       </StackPanel>
+      </StackPanel>
+     </Grid>
+    </Border>
+   </Grid>
+   <Border Grid.Row="2" x:Name="LibraryPage" Style="{StaticResource Card}" Visibility="Collapsed">
+    <Grid Margin="22,0">
+     <ListBox x:Name="SetList" Style="{StaticResource Rows}" Margin="0,10">
+      <ListBox.ItemTemplate><DataTemplate>
+       <Border BorderBrush="#ECECF5" BorderThickness="0,0,0,1" Padding="0,8">
+        <Button Style="{StaticResource Ghost}" Click="EditSet" Padding="10,16" HorizontalContentAlignment="Stretch">
+         <DockPanel>
+          <Border DockPanel.Dock="Left" CornerRadius="12" Width="44" Height="44" Background="#EEEFFC" Margin="0,0,16,0">
+           <TextBlock FontFamily="Segoe MDL2 Assets" Foreground="#6251A6" FontSize="20" Text="&#xE8FD;" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+          </Border>
+          <TextBlock DockPanel.Dock="Right" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="17,0,2,0"/>
+          <TextBlock DockPanel.Dock="Right" Text="{Binding Used}" VerticalAlignment="Center" FontWeight="Normal"/>
+          <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+           <TextBlock Text="{Binding Name}" Foreground="{StaticResource Ink}" FontSize="15" TextTrimming="CharacterEllipsis"/>
+           <TextBlock Text="{Binding Summary}" FontSize="13" FontWeight="Normal" Margin="0,5,0,0" TextTrimming="CharacterEllipsis"/>
+          </StackPanel>
+         </DockPanel>
+        </Button>
+       </Border>
+      </DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
+     <StackPanel x:Name="NoSets" HorizontalAlignment="Center" VerticalAlignment="Center">
+      <TextBlock FontFamily="Segoe MDL2 Assets" Foreground="#584DE7" FontSize="38" Text="&#xE8FD;" HorizontalAlignment="Center" Margin="0,0,0,16"/>
+      <TextBlock x:Name="NoSetsTitle" Style="{StaticResource Heading}" HorizontalAlignment="Center"/>
+      <TextBlock x:Name="NoSetsDesc" Style="{StaticResource Sub}" Margin="0,8,0,17"/>
+      <Button x:Name="NoSetsAdd" HorizontalAlignment="Center" Click="NewSet"/>
+     </StackPanel>
+    </Grid>
+   </Border>
+   <ScrollViewer Grid.Row="2" x:Name="Preferences" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="0,0,6,0">
+     <Border Style="{StaticResource Card}" Padding="25,22">
+      <StackPanel>
+       <StackPanel x:Name="EnginePage">
+        <TextBlock Text="接入方式" Style="{StaticResource Heading}"/>
+        <Border Background="#EFEFF7" CornerRadius="10" Padding="3" Margin="0,15,0,11">
+         <UniformGrid Columns="2">
+          <RadioButton x:Name="Auto" Content="按应用接管" Style="{StaticResource Segment}" Checked="SelectEngine"/>
+          <RadioButton x:Name="Local" Content="轻量模式" Style="{StaticResource Segment}" Checked="SelectEngine"/>
+         </UniformGrid>
+        </Border>
+        <TextBlock Style="{StaticResource Sub}" x:Name="EngineNote"/>
+        <TextBlock Text="Mihomo 内核" Style="{StaticResource Label}"/>
+        <DockPanel><Button DockPanel.Dock="Right" Margin="10,0,0,0" Click="Browse" Tag="Core" Content="浏览"/><TextBox x:Name="Core"/></DockPanel>
+        <StackPanel x:Name="FilterFields">
+         <TextBlock Text="ProxiFyre 2.11.0 便携版" Style="{StaticResource Label}"/>
+         <DockPanel><Button DockPanel.Dock="Right" Margin="10,0,0,0" Click="Browse" Tag="Filter" Content="浏览"/><TextBox x:Name="Filter"/></DockPanel>
+        </StackPanel>
+        <TextBlock Text="本地起始端口" Style="{StaticResource Label}"/>
+        <TextBox x:Name="BasePort"/>
+       </StackPanel>
+       <DockPanel Margin="0,23,0,0">
+        <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" Click="SavePreferences" Content="保存设置"/>
+        <TextBlock Text="修改在下次启动代理时生效" VerticalAlignment="Center" Style="{StaticResource Sub}"/>
+       </DockPanel>
+      </StackPanel>
+     </Border>
+    </StackPanel>
+   </ScrollViewer>
+  </Grid>
+  <Grid x:Name="Overlay" Grid.RowSpan="3" WindowChrome.IsHitTestVisibleInChrome="True" KeyboardNavigation.TabNavigation="Cycle" Background="#66110F26" Visibility="Collapsed" MouseDown="Shade">
+   <Border Background="White" Width="448" HorizontalAlignment="Right" Padding="28,35,28,25">
+    <DockPanel>
+     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,21">
+      <Button DockPanel.Dock="Right" Style="{StaticResource Ghost}" Click="Cancel" Content="✕"/>
+      <TextBlock TextTrimming="CharacterEllipsis" x:Name="PanelTitle" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center"/>
+     </DockPanel>
+     <TextBlock x:Name="PanelError" DockPanel.Dock="Bottom" TextWrapping="Wrap" Foreground="#BC573D" FontSize="13" Margin="0,8,0,0"/>
+     <DockPanel>
+      <StackPanel DockPanel.Dock="Top" x:Name="ChooseSet">
+       <TextBlock MaxHeight="64" TextTrimming="CharacterEllipsis" x:Name="AppPath" Style="{StaticResource Sub}" TextWrapping="Wrap"/>
+       <UniformGrid Columns="2">
+        <StackPanel Margin="0,0,6,8"><TextBlock Text="代理商" Style="{StaticResource Label}"/>
+         <ComboBox x:Name="ActiveProvider" Tag="&#xE774;" Padding="12,9" SelectionChanged="SelectProvider"/>
+        </StackPanel>
+        <StackPanel Margin="6,0,0,8"><TextBlock Text="节点" Style="{StaticResource Label}"/>
+         <ComboBox x:Name="ActiveNode" Tag="&#xE839;" Padding="12,9"/>
+        </StackPanel>
+       </UniformGrid>
+       <TextBlock Text="使用策略" Style="{StaticResource Label}" Margin="0,6,0,8"/>
+       <ComboBox x:Name="ActivePolicy" Padding="12,9" FontSize="14" SelectionChanged="PolicyChanged"/>
+       <CheckBox x:Name="Children" Content="包含子进程和它们启动的工具" FontSize="13" Margin="0,18,0,3" IsChecked="True"/>
+       <TextBlock x:Name="PolicyNote" Style="{StaticResource Sub}" Margin="0,10,0,16"/>
+      </StackPanel>
+      <Grid>
+      <DockPanel x:Name="Picker">
+       <Button DockPanel.Dock="Top" Click="PickFile" Content="浏览本地 EXE 文件" Margin="0,0,0,17"/>
+       <TextBlock DockPanel.Dock="Top" Style="{StaticResource Label}" Text="正在运行的应用"/>
+       <TextBox DockPanel.Dock="Top" x:Name="FindProcess" TextChanged="SearchChanged" Margin="0,0,0,10" ToolTip="输入文件名筛选"/>
+       <ListBox x:Name="Running" Style="{StaticResource Rows}">
+        <ListBox.ItemTemplate><DataTemplate>
+         <Button Style="{StaticResource Ghost}" Click="PickProcess" HorizontalContentAlignment="Stretch" ToolTip="{Binding Path}">
+          <DockPanel>
+           <Image Source="{Binding Icon}" Width="27" Height="27" Margin="0,0,13,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+           <StackPanel>
+            <TextBlock FontSize="14" Foreground="{StaticResource Ink}" Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+            <TextBlock FontSize="12" Text="{Binding Path}" Margin="0,3,0,0" FontWeight="Normal" TextTrimming="CharacterEllipsis"/>
+           </StackPanel>
+          </DockPanel>
+         </Button>
+        </DataTemplate></ListBox.ItemTemplate>
+       </ListBox>
+      </DockPanel>
+      <DockPanel x:Name="Editor">
+       <DockPanel DockPanel.Dock="Bottom" Margin="0,20,0,0">
+        <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" Click="SaveApp" Content="保存配置"/>
+        <Button Content="移除应用" Click="Remove" Style="{StaticResource Ghost}" Foreground="#AC4F46" HorizontalAlignment="Left"/>
+       </DockPanel>
+       <TextBlock Style="{StaticResource Sub}" Text="子进程默认继承当前节点和策略。子进程有自己的配置时优先使用自己的配置。"/>
+      </DockPanel>
+       <DockPanel x:Name="SourcePage">
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,15,0,0">
+         <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" Click="SaveProvider" x:Name="SaveSource" Content="保存代理商"/>
+         <Button x:Name="DeleteProvider" Content="删除代理商" Click="RemoveSet" Style="{StaticResource Ghost}" Foreground="#AC4F46" HorizontalAlignment="Left"/>
+        </DockPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+         <StackPanel Margin="0,0,6,0">
+          <TextBlock Style="{StaticResource Label}" Text="代理商名称（留空时自动识别）" Margin="0,0,0,7"/>
+          <TextBox x:Name="ProviderName" MaxLength="48"/>
+          <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" x:Name="ProviderImpact" Foreground="#584DE7" Margin="0,8,0,15"/>
+        <TextBlock Text="节点来源" Style="{StaticResource Heading}"/>
+        <Border Background="#EFEFF7" CornerRadius="10" Padding="3" Margin="0,17,0,12">
+         <UniformGrid Columns="3">
+          <RadioButton x:Name="LinkSource" Style="{StaticResource Segment}" Content="订阅链接" Checked="SelectSource"/>
+          <RadioButton x:Name="FileSource" Style="{StaticResource Segment}" Content="本地文件" Checked="SelectSource"/>
+          <RadioButton x:Name="Socks" Style="{StaticResource Segment}" Content="手动地址" Checked="SelectSource"/>
+         </UniformGrid>
+        </Border>
+        <StackPanel x:Name="SocksFields">
+         <TextBlock Style="{StaticResource Sub}" Text="填写 SOCKS5 地址。自动接管需要节点支持 UDP。"/>
+         <TextBlock Style="{StaticResource Label}" Text="服务器地址和端口"/>
+         <DockPanel><TextBox DockPanel.Dock="Right" Width="116" x:Name="ServerPort" Margin="10,0,0,0"/><TextBox x:Name="HostName"/></DockPanel>
+        </StackPanel>
+        <StackPanel x:Name="FileFields">
+         <TextBlock Style="{StaticResource Sub}" Text="支持 Clash YAML、Base64 和分享链接列表。仅导入节点。"/>
+         <TextBlock Style="{StaticResource Label}" Text="订阅文件"/>
+         <DockPanel><Button DockPanel.Dock="Right" Margin="10,0,0,0" Click="Browse" Tag="Subscription" Content="浏览"/><TextBox x:Name="Subscription"/></DockPanel>
+        </StackPanel>
+        <StackPanel x:Name="LinkFields">
+         <TextBlock Style="{StaticResource Sub}" Text="粘贴 HTTPS 订阅链接后自动识别节点。订阅由当前 Windows 账户加密保存。"/>
+         <TextBlock Style="{StaticResource Label}" Text="订阅地址"/>
+         <DockPanel>
+          <Button DockPanel.Dock="Right" Click="Paste" Content="粘贴" Margin="10,0,0,0"/>
+          <PasswordBox x:Name="Link" Padding="10,9" BorderBrush="#DDDDEC"/>
+         </DockPanel>
+        </StackPanel>
+        <StackPanel x:Name="IndexFields">
+         <DockPanel Margin="0,15,0,10">
+          <Button DockPanel.Dock="Right" Click="CountNodes" x:Name="ReadNodes" Content="刷新订阅" Margin="10,0,0,0"/>
+          <TextBlock x:Name="NodeInfo" Style="{StaticResource Sub}" VerticalAlignment="Center"/>
+         </DockPanel>
+         <TextBlock Style="{StaticResource Label}" Text="默认节点" Margin="0,6,0,8"/>
+         <ComboBox x:Name="DefaultNode" Padding="12,9" Tag="&#xE839;" MaxDropDownHeight="220"/>
+        </StackPanel>
+         </StackPanel>
+        </ScrollViewer>
+       </DockPanel>
+      <DockPanel x:Name="SetEditor">
+       <DockPanel DockPanel.Dock="Bottom" Margin="0,18,0,0">
+        <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" Click="SaveSet" Content="保存规则集"/>
+        <Button x:Name="DeleteSet" Content="删除规则集" Click="RemoveSet" Style="{StaticResource Ghost}" Foreground="#AC4F46" HorizontalAlignment="Left"/>
+       </DockPanel>
+       <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="0,0,5,0">
+         <TextBlock Style="{StaticResource Label}" Text="规则集名称" Margin="0,0,0,7"/>
+         <TextBox x:Name="SetName" MaxLength="48"/>
+         <TextBlock x:Name="Impact" Style="{StaticResource Sub}" Foreground="#584DE7" Margin="0,8,0,0"/>
+         <TextBlock Style="{StaticResource Sub}" Text="每行一个域名，如 example.com。自动包含子域，更具体的域名优先。" Margin="0,8,0,0"/>
+         <StackPanel x:Name="RuleFields">
+          <TextBlock Text="走代理的域名" Style="{StaticResource Label}"/>
+          <TextBox x:Name="Via" AcceptsReturn="True" Height="82" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"/>
+          <TextBlock Text="直连的域名" Style="{StaticResource Label}"/>
+          <TextBox x:Name="Bypass" AcceptsReturn="True" Height="82" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"/>
+          <TextBlock Text="未匹配或无法识别域名时" Style="{StaticResource Label}"/>
+          <Border Background="#F0F1F7" Padding="3" CornerRadius="10">
+           <UniformGrid Columns="2">
+            <RadioButton x:Name="FallbackProxy" GroupName="Fallback" Style="{StaticResource Segment}" Content="走代理"/>
+            <RadioButton x:Name="FallbackDirect" GroupName="Fallback" Style="{StaticResource Segment}" Content="直连"/>
+           </UniformGrid>
+          </Border>
+         </StackPanel>
+        </StackPanel>
+       </ScrollViewer>
+      </DockPanel>
+     </Grid>
+     </DockPanel>
+    </DockPanel>
+   </Border>
+  </Grid>
+ </Grid>
+</Window>

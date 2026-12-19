@@ -6,6 +6,6 @@ out=$3
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/usr/local/bin" "$(dirname "$out")"
-install -m 755 "$bin" "$root/usr/local/bin/relay-rs"
-pkgbuild --root "$root" --identifier io.github.mengwex.relay-rs --version "$version" \
+install -m 755 "$bin" "$root/usr/local/bin/slyne"
+pkgbuild --root "$root" --identifier io.github.mengwex.slyne --version "$version" \
   --install-location / "$out"

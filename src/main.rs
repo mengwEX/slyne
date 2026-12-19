@@ -1,70 +1,89 @@
 mod config;
+mod import;
+mod nodes;
+mod runtime;
+mod vault;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
-use config::Settings;
+use config::{Plan, Settings};
+use serde_json::json;
 use std::{
-    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
+    io::Write,
+    net::{Ipv4Addr, SocketAddrV4, TcpStream},
     path::PathBuf,
-    process::{Command, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::{Duration, Instant},
+    process::Command,
+    time::Duration,
 };
 
 #[derive(Parser)]
-#[command(
-    version,
-    about = "A direct-by-default split proxy for development tools"
-)]
+#[command(version, about = "Slyne · 按应用选择代理，域名规则仅在应用内生效")]
 struct Args {
-    #[arg(long, global = true, default_value = "relay.toml")]
+    #[arg(long, global = true, default_value = "slyne.toml")]
     config: PathBuf,
     #[command(subcommand)]
     cmd: Cmd,
 }
+
 #[derive(Subcommand)]
 enum Cmd {
-    /// Create an example config without overwriting an existing file.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    FilterHost {
+        #[arg(long)]
+        limited: bool,
+    },
+    /// Create a blank configuration without overwriting a file.
     Init,
-    /// Report whether the configured loopback port is reachable.
+    /// Probe configured ports without reading subscriptions.
     Status {
         #[arg(long)]
         json: bool,
     },
-    /// Validate the subscription, compiled rules, and Mihomo configuration without changing networking.
+    /// Print local port assignments. Does not contact the network.
+    Plan,
+    /// Count usable nodes without printing credentials.
+    Nodes {
+        /// Return an account-protected catalog and node labels for the desktop.
+        #[arg(long)]
+        import: bool,
+    },
+    /// Validate configuration without starting any listeners or drivers.
     Check {
         #[arg(long)]
-        tun: bool,
+        local: bool,
         #[arg(long)]
         json: bool,
     },
-    /// Run a loopback listener. Machine-wide process selection is Windows-only and opt-in.
+    /// Start application routing. Use --local for explicit client proxies only.
     Run {
         #[arg(long)]
-        tun: bool,
+        local: bool,
+        /// Emit readiness as JSON. Stop on stdin EOF or newline.
+        #[arg(long)]
+        stdio: bool,
     },
-    /// Run a child process with proxy environment variables; leave the rest of the computer alone.
+    /// Start an enabled executable with its own proxy environment.
     Exec {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
 }
+
 fn main() {
     let args = Args::parse();
     let json = matches!(
         args.cmd,
-        Cmd::Status { json: true } | Cmd::Check { json: true, .. }
+        Cmd::Check { json: true, .. }
+            | Cmd::Status { json: true }
+            | Cmd::Plan
+            | Cmd::Nodes { import: false }
     );
     if let Err(e) = execute(args) {
         if json {
-            // Error details may include private local file names. Stable automation output avoids them.
             println!(
                 "{}",
-                serde_json::json!({"schema":1,"ok":false,"error":"operation_failed"})
+                json!({"schema":2,"ok":false,"error":"operation_failed"})
             );
         } else {
             eprintln!("{e:#}");
@@ -72,147 +91,132 @@ fn main() {
         std::process::exit(1);
     }
 }
+
 fn execute(args: Args) -> Result<()> {
+    #[cfg(windows)]
+    if let Cmd::FilterHost { limited } = args.cmd {
+        return runtime::host(limited);
+    }
+    let is_json = args.config.extension().is_some_and(|e| e == "json");
     if matches!(args.cmd, Cmd::Init) {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
+        let mut f = std::fs::OpenOptions::new()
             .create_new(true)
+            .write(true)
             .open(&args.config)
-            .context("无法创建配置；已有文件不会被覆盖")?;
-        file.write_all(include_bytes!("../relay.example.toml"))?;
-        println!("已创建 {}。请先配置 Mihomo 和订阅。", args.config.display());
+            .context("无法创建配置，已有文件不会被覆盖")?;
+        if is_json {
+            f.write_all(b"{\"apps\":[]}\n")?;
+        } else {
+            f.write_all(include_bytes!("../slyne.example.toml"))?;
+        }
+        println!("已创建 {}。请配置节点和应用。", args.config.display());
         return Ok(());
     }
-    let file = std::fs::read_to_string(&args.config)
-        .context("未读取到 relay.toml；先运行 relay-rs init")?;
-    let settings: Settings = toml::from_str(&file)
-        .map_err(|_| anyhow::anyhow!("relay.toml 无法解析，请检查键名、引号和数组"))?;
-    let socket = SocketAddrV4::new(Ipv4Addr::LOCALHOST, settings.port);
-    if let Cmd::Status { json } = args.cmd {
-        let reachable =
-            TcpStream::connect_timeout(&socket.into(), Duration::from_millis(300)).is_ok();
-        if json {
+    let raw = std::fs::read_to_string(&args.config).context("未读取到配置，请先运行 slyne init")?;
+    let s: Settings = if is_json {
+        serde_json::from_str(&raw).ok()
+    } else {
+        toml::from_str(&raw).ok()
+    }
+    .context("无法解析配置，请检查键名、引号和数组。旧版全机规则需要迁移为 apps")?;
+    if let Cmd::Nodes { import } = args.cmd {
+        let (nodes, skipped) = nodes::load_nodes(s.providers.first().context("尚未添加代理商")?)?;
+        let mut report = json!({"schema":2,"ok":true,"nodes":nodes.len(),"skipped":skipped});
+        if import {
+            report["labels"] = json!(nodes.iter().map(|n| &n["name"]).collect::<Vec<_>>());
+            report["catalog"] = json!(vault::seal(&nodes)?);
+        }
+        println!("{report}");
+        return Ok(());
+    }
+    let plan = Plan::compile(&s)?;
+    let addr = |port| SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    let reachable =
+        |p| TcpStream::connect_timeout(&addr(p).into(), Duration::from_millis(250)).is_ok();
+    let ports: Vec<_> = plan.0.iter().map(|r| r.port).collect();
+    let count: usize = plan.0.iter().map(|r| r.apps.len()).sum();
+    let (local, check, json, stdio) = match args.cmd {
+        Cmd::Plan => {
             println!(
                 "{}",
-                serde_json::json!({"schema":1,"ok":true,"host":"127.0.0.1","port":settings.port,
-                "listener_reachable":reachable,"listener_identity_verified":false})
+                json!({"schema":2,"ok":true,"listeners":plan.0.iter().map(|r|
+                json!({"port":r.port,"apps":r.apps})).collect::<Vec<_>>()})
             );
-        } else {
-            println!(
-                "{socket}：{}（仅检查端口，不证明进程身份）",
-                if reachable { "可连接" } else { "未监听" }
-            );
+            return Ok(());
         }
-        return Ok(());
-    }
-    if let Cmd::Exec { command } = args.cmd {
-        TcpStream::connect_timeout(&socket.into(), Duration::from_secs(1))
-            .context("本地代理没启动，请先运行 relay-rs run")?;
-        let proxy = format!("http://{socket}");
-        let mut child = Command::new(&command[0]);
-        child.args(&command[1..]);
-        for key in [
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-        ] {
-            child.env(key, &proxy);
+        Cmd::Status { json } => {
+            let up = ports.iter().copied().all(reachable);
+            if json {
+                println!(
+                    "{}",
+                    json!({"schema":2,"ok":true,"ports":ports,"apps":count,
+                    "listener_reachable":up,"listener_identity_verified":false})
+                );
+            } else {
+                println!(
+                    "本地端口 {ports:?} · {}（仅检查端口，不验证进程身份）",
+                    if up { "可连接" } else { "未就绪" }
+                );
+            }
+            return Ok(());
         }
-        for key in ["NO_PROXY", "no_proxy"] {
-            child.env(key, "localhost,127.0.0.1,::1");
+        Cmd::Exec { command } => {
+            let port = plan.port_for(&command[0])?;
+            ensure!(reachable(port), "请先启动 Slyne");
+            let proxy = format!("http://{}", addr(port));
+            let mut child = Command::new(&command[0]);
+            child.args(&command[1..]);
+            runtime::strip_links(&mut child);
+            for key in [
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "all_proxy",
+            ] {
+                child.env(key, &proxy);
+            }
+            for key in ["NO_PROXY", "no_proxy"] {
+                child.env(key, "localhost,127.0.0.1,::1");
+            }
+            std::process::exit(child.status().context("无法启动应用")?.code().unwrap_or(1));
         }
-        std::process::exit(
-            child
-                .status()
-                .context("无法启动指定程序")?
-                .code()
-                .unwrap_or(1),
-        );
-    }
-    let (tun, check, json) = match args.cmd {
-        Cmd::Check { tun, json } => (tun, true, json),
-        Cmd::Run { tun } => (tun, false, false),
+        Cmd::Check { local, json } => (local, true, json, false),
+        Cmd::Run { local, stdio } => (local, false, false, stdio),
         _ => unreachable!(),
     };
-    ensure!(!tun || check || cfg!(windows), "TUN 运行只在 Windows 开放");
-    if !check {
-        drop(TcpListener::bind(socket).context("监听端口已占用，请更换 relay.toml 的 port")?);
-    }
-    let (nodes, skipped) = config::load_nodes(&settings)?;
-    let len = nodes.len();
-    let yaml = config::generate(&settings, nodes, tun)?;
-    let dir = tempfile::Builder::new().prefix("relay-rs-").tempdir()?;
-    let cfg = dir.path().join("relay-generated.yaml");
+    ensure!(
+        check || local || cfg!(windows),
+        "自动接管仅支持 Windows，请使用 --local"
+    );
+    let (yaml, len, skipped) = plan.mihomo(&s, local)?;
+    let dir = tempfile::Builder::new().prefix("slyne-").tempdir()?;
+    let cfg = dir.path().join("slyne.yaml");
     std::fs::write(&cfg, yaml)?;
-    let mut core = Command::new(&settings.core);
+    let mut core = runtime::command(&s.core);
     core.arg("-d").arg(dir.path()).arg("-f").arg(&cfg);
-    let mut validator = Command::new(&settings.core);
-    let status = validator
+    let status = runtime::command(&s.core)
+        .arg("-t")
         .arg("-d")
         .arg(dir.path())
         .arg("-f")
         .arg(&cfg)
-        .arg("-t")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .status()
-        .context("无法运行 Mihomo；请在 relay.toml 配置可信的 core 路径")?;
+        .context("无法运行 Mihomo，请检查内核路径")?;
     ensure!(
         status.success(),
-        "Mihomo 拒绝生成的配置。检查内核版本、节点协议和可选地域规则数据；为保护节点凭据，未打印内核日志。"
+        "Mihomo 拒绝此配置，请检查内核版本和所选节点协议"
     );
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({"schema":1,"ok":true,"nodes":len,"skipped":skipped,
-            "mode":if tun {"tun"} else {"loopback"},"unmatched":"direct","port":settings.port})
-        );
-    } else {
-        println!("配置通过：{len} 个节点，跳过 {skipped} 个不支持的项；未知流量直连。");
-    }
+    let report = json!({"schema":2,"ok":true,"nodes":len,"skipped":skipped,"apps":count,
+        "mode":if local{"local"}else{"apps"},"ports":ports,"listeners":plan.0.iter().map(|r|json!({"port":r.port,"apps":r.apps})).collect::<Vec<_>>()});
     if check {
+        if json {
+            println!("{report}");
+        } else {
+            println!("配置通过 · {count} 个应用 · {len} 个节点 · 跳过 {skipped} 项");
+        }
         return Ok(());
     }
-    if tun {
-        eprintln!("TUN 已显式选择：会接管系统流量并按规则分流。请勿与 Clash TUN 同时运行。");
-    }
-    let stopping = Arc::new(AtomicBool::new(false));
-    let signal = stopping.clone();
-    ctrlc::set_handler(move || signal.store(true, Ordering::SeqCst))?;
-    let mut child = core.spawn().context("无法启动 Mihomo")?;
-    let start = Instant::now();
-    while TcpStream::connect_timeout(&socket.into(), Duration::from_millis(100)).is_err() {
-        if child.try_wait()?.is_some() {
-            anyhow::bail!("Mihomo 启动后退出");
-        }
-        if start.elapsed() > Duration::from_secs(15) || stopping.load(Ordering::SeqCst) {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("监听未能启动");
-        }
-        thread::sleep(Duration::from_millis(80));
-    }
-    println!("代理监听 http://{socket}；Ctrl+C 停止。");
-    let mut stop_at = None;
-    loop {
-        if let Some(state) = child.try_wait()? {
-            ensure!(
-                state.success() || stopping.load(Ordering::SeqCst),
-                "Mihomo 意外退出"
-            );
-            return Ok(());
-        }
-        if stopping.load(Ordering::SeqCst)
-            && stop_at.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(5)
-        {
-            child.kill()?;
-            let _ = child.wait();
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(150));
-    }
+    runtime::run(&s, &plan, core, dir.path(), local, stdio, report)
 }

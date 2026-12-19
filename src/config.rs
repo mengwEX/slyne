@@ -1,85 +1,20 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use serde_yaml_ng::{Mapping, Value};
-use std::{io::Read, path::PathBuf, time::Duration};
-
-const MAX_BYTES: u64 = 2 * 1024 * 1024;
-const DEFAULT_PROXY: &[&str] = &[
-    "github.com",
-    "githubusercontent.com",
-    "githubassets.com",
-    "github.io",
-    "openai.com",
-    "chatgpt.com",
-    "oaistatic.com",
-    "oaiusercontent.com",
-    "anthropic.com",
-    "claude.ai",
-    "huggingface.co",
-    "hf.co",
-    "crates.io",
-    "rust-lang.org",
-    "npmjs.org",
-    "pypi.org",
-    "pythonhosted.org",
-    "google.com",
-    "gstatic.com",
-    "googleapis.com",
-    "youtube.com",
-    "ytimg.com",
-    "discord.com",
-    "discordapp.com",
-    "wikipedia.org",
-    "docker.com",
-    "docker.io",
-];
-const DEFAULT_DIRECT: &[&str] = &[
-    "cn",
-    "bilibili.com",
-    "baidu.com",
-    "qq.com",
-    "163.com",
-    "126.com",
-    "taobao.com",
-    "tmall.com",
-    "jd.com",
-    "weibo.com",
-    "zhihu.com",
-    "douyin.com",
-    "yuque.com",
-    "aliyun.com",
-    "alipay.com",
-    "mi.com",
-    "meituan.com",
-    "deepseek.com",
-];
-const DEFAULT_GAME: &[&str] = &[
-    "steam.exe",
-    "steamwebhelper.exe",
-    "EpicGamesLauncher.exe",
-    "Battle.net.exe",
-    "RiotClientServices.exe",
-    "VALORANT-Win64-Shipping.exe",
-    "CS2.exe",
-    "League of Legends.exe",
-    "LeagueClient.exe",
-    "GenshinImpact.exe",
-];
+use serde_yaml_ng::Value;
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub port: u16,
     pub core: PathBuf,
-    pub subscription_file: Option<PathBuf>,
-    pub bootstrap_proxy: Option<String>,
-    pub select_node: usize,
-    pub direct_apps: Vec<String>,
-    pub proxy_apps: Vec<String>,
-    pub direct_domains: Vec<String>,
-    pub proxy_domains: Vec<String>,
-    pub foreign_geosite: bool,
-    pub manual: Vec<Value>,
+    pub proxifyre: PathBuf,
+    pub providers: Vec<Provider>,
+    pub apps: Vec<App>,
+    pub rule_sets: Vec<RuleSet>,
 }
 
 impl Default for Settings {
@@ -87,407 +22,388 @@ impl Default for Settings {
         Self {
             port: 17891,
             core: "mihomo".into(),
-            subscription_file: None,
-            bootstrap_proxy: None,
-            select_node: 1,
-            direct_apps: DEFAULT_GAME.iter().map(|s| s.to_string()).collect(),
-            proxy_apps: vec!["codex.exe".into()],
-            direct_domains: Vec::new(),
-            proxy_domains: Vec::new(),
-            foreign_geosite: false,
-            manual: Vec::new(),
+            proxifyre: "ProxiFyre.exe".into(),
+            providers: Vec::new(),
+            apps: Vec::new(),
+            rule_sets: Vec::new(),
         }
     }
 }
 
-fn get<'a>(m: &'a Mapping, k: &str) -> Option<&'a Value> {
-    m.get(Value::from(k))
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Provider {
+    pub name: String,
+    pub subscription_file: Option<PathBuf>,
+    pub subscription_env: Option<String>,
+    pub catalog: Option<String>,
+    pub bootstrap_proxy: Option<String>,
+    #[serde(default = "first")]
+    pub select_node: usize,
+    #[serde(default)]
+    pub manual: Vec<Value>,
 }
-fn set(m: &mut Mapping, k: &str, v: impl Into<Value>) {
-    m.insert(Value::from(k), v.into());
+fn first() -> usize {
+    1
 }
 
-pub fn load_nodes(s: &Settings) -> Result<(Vec<Value>, usize)> {
-    let mut all = s.manual.clone();
-    let input = if let Some(ref p) = s.subscription_file {
-        Some(read_bounded(
-            std::fs::File::open(p).context("无法打开本地订阅文件")?,
-        )?)
-    } else if let Ok(link) = std::env::var("RELAY_SUBSCRIPTION_URL") {
-        let link = reqwest::Url::parse(&link).map_err(|_| anyhow::anyhow!("订阅 URL 无效"))?;
-        ensure!(
-            link.scheme() == "https" && link.username().is_empty() && link.password().is_none(),
-            "订阅必须使用 HTTPS，且不应带 URL 用户名或密码"
-        );
-        let mut builder = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .user_agent("Relay-RS/0.1")
-            .https_only(true)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none());
-        if let Some(ref proxy) = s.bootstrap_proxy {
-            builder = builder.proxy(
-                reqwest::Proxy::all(proxy).map_err(|_| anyhow::anyhow!("订阅下载代理地址无效"))?,
-            );
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct App {
+    pub provider: String,
+    pub node: Option<String>,
+    #[serde(default = "enabled")]
+    pub include_children: bool,
+    pub path: String,
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub rule_set: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleSet {
+    pub name: String,
+    #[serde(default)]
+    pub fallback: Target,
+    #[serde(default)]
+    pub direct: Vec<String>,
+    #[serde(default)]
+    pub proxy: Vec<String>,
+}
+fn enabled() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    #[default]
+    Proxy,
+    Direct,
+}
+impl Target {
+    fn action(self) -> &'static str {
+        match self {
+            Self::Proxy => "SLYNE",
+            Self::Direct => "DIRECT",
         }
-        let response = builder
-            .build()?
-            .get(link)
-            .send()
-            .map_err(|e| e.without_url())
-            .context("无法下载订阅")?;
-        ensure!(
-            response.status().is_success(),
-            "订阅返回 HTTP {}；请使用直接返回节点配置的订阅链接",
-            response.status()
-        );
-        Some(read_bounded(response)?)
-    } else {
-        None
-    };
-    if let Some(bytes) = input {
-        all.extend(parse_subscription(&bytes)?);
     }
+}
+
+// Use whole-path patterns. A plain drive path is a substring in ProxiFyre.
+// The leading ** matches zero folders before the drive component.
+fn pattern(path: &str) -> Result<String> {
+    #[cfg(unix)]
+    if path.starts_with('/') {
+        ensure!(
+            path.len() > 1 && !path.chars().any(char::is_control),
+            "请使用应用的绝对路径"
+        );
+        return Ok(path.to_string());
+    }
+    let path = path.replace('/', "\\");
+    let b = path.as_bytes();
     ensure!(
-        !all.is_empty(),
-        "没有节点。配置 manual，或提供本地订阅文件 / RELAY_SUBSCRIPTION_URL"
+        b.len() > 3
+            && b[0].is_ascii_alphabetic()
+            && &b[1..3] == b":\\"
+            && path[3..].split('\\').all(|s| !s.is_empty()
+                && !s.ends_with(['.', ' '])
+                && !s
+                    .chars()
+                    .any(|c| c.is_control() || r#"*?:"<>|"#.contains(c))),
+        "请选择本机 EXE 的完整路径，不能使用通配符或相对路径"
     );
-    sanitize_nodes(all)
+    let name = path.rsplit('\\').next().unwrap().to_lowercase();
+    ensure!(name.len() > 4 && name.ends_with(".exe"), "请选择 .exe 文件");
+    ensure!(
+        !matches!(
+            name.as_str(),
+            "slyne.exe" | "slyne.desktop.exe" | "proxifyre.exe" | "svchost.exe"
+        ) && !name.starts_with("mihomo"),
+        "不能选择代理内核、共享系统服务或 Slyne 本身"
+    );
+    Ok(format!("**\\{path}"))
 }
 
-fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
-    let mut b = Vec::new();
-    reader
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut b)
-        .context("读取订阅失败")?;
-    ensure!((b.len() as u64) <= MAX_BYTES, "订阅超过 2 MiB");
-    Ok(b)
+fn domain(s: &str) -> Result<String> {
+    let s = s.trim().to_ascii_lowercase();
+    ensure!(
+        s.len() <= 253
+            && s.parse::<std::net::IpAddr>().is_err()
+            && s.split('.').all(|p| {
+                !p.is_empty()
+                    && p.len() <= 63
+                    && !p.starts_with('-')
+                    && !p.ends_with('-')
+                    && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            }),
+        "请输入域名后缀，如 example.com。不要包含 URL、IP、通配符或端口"
+    );
+    Ok(s)
 }
-pub fn parse_subscription(input: &[u8]) -> Result<Vec<Value>> {
-    let v: Value = serde_yaml_ng::from_slice(input)
-        .map_err(|_| anyhow::anyhow!("响应不是可解析的节点配置（也可能是登录或错误页面）"))?;
-    match v.get("proxies").and_then(Value::as_sequence) {
-        Some(nodes) => {
-            ensure!(nodes.len() <= 512, "订阅节点数量超过 512");
-            Ok(nodes.clone())
-        }
-        None => {
-            bail!("订阅必须包含顶层 proxies: 列表；仅有 proxy-providers、Base64 或二维码暂不支持")
-        }
-    }
-}
-pub fn sanitize_nodes(input: Vec<Value>) -> Result<(Vec<Value>, usize)> {
-    ensure!(input.len() <= 512, "节点数量超过 512");
-    let total = input.len();
-    let mut safe = Vec::new();
-    for entry in input {
-        let Some(src) = entry.as_mapping() else {
-            continue;
-        };
-        let Some(kind) = get(src, "type").and_then(Value::as_str) else {
-            continue;
-        };
-        if !matches!(
-            kind,
-            "ss" | "ssr" | "vmess" | "vless" | "trojan" | "hysteria2" | "tuic" | "http" | "socks5"
-        ) {
-            continue;
-        }
-        let Some(host) = get(src, "server").and_then(Value::as_str) else {
-            continue;
-        };
-        if host.is_empty()
-            || host.len() > 253
-            || host
-                .chars()
-                .any(|c| !(c.is_ascii_alphanumeric() || ".-:".contains(c)))
-        {
-            continue;
-        }
-        let Some(port) = get(src, "port")
-            .and_then(Value::as_u64)
-            .filter(|&p| (1..=65535).contains(&p))
-        else {
-            continue;
-        };
-        if get(src, "plugin").is_some_and(|p| {
-            !matches!(
-                p.as_str(),
-                Some("obfs" | "v2ray-plugin" | "shadow-tls" | "restls")
-            )
-        }) {
-            continue;
-        }
-        let mut node = Mapping::new();
-        for key in [
-            "cipher",
-            "password",
-            "uuid",
-            "alterId",
-            "username",
-            "udp",
-            "tls",
-            "sni",
-            "servername",
-            "skip-cert-verify",
-            "network",
-            "flow",
-            "alpn",
-            "client-fingerprint",
-            "fingerprint",
-            "plugin",
-            "plugin-opts",
-            "ws-opts",
-            "grpc-opts",
-            "reality-opts",
-            "obfs",
-            "obfs-param",
-            "obfs-password",
-            "protocol",
-            "protocol-param",
-            "congestion-controller",
-            "udp-relay-mode",
-            "packet-encoding",
-            "up",
-            "down",
-            "ip-version",
-            "tfo",
-        ] {
-            if let Some(v) = get(src, key) {
-                set(&mut node, key, v.clone());
+
+impl RuleSet {
+    fn rules(&self) -> Result<Vec<String>> {
+        let mut out = vec![];
+
+        let mut domains = BTreeMap::new();
+        for (list, target) in [(&self.proxy, Target::Proxy), (&self.direct, Target::Direct)] {
+            for suffix in list {
+                let key = domain(suffix)?;
+                if let Some(previous) = domains.insert(key, target) {
+                    ensure!(previous == target, "同一个域名不能同时指定直连和代理");
+                }
             }
         }
-        // Never import disabled verification, external listeners, DNS, routes, or remote policy.
-        set(&mut node, "skip-cert-verify", false);
-        set(&mut node, "name", format!("Node-{:03}", safe.len() + 1));
-        set(&mut node, "type", kind);
-        set(&mut node, "server", host);
-        set(&mut node, "port", port);
-        safe.push(Value::Mapping(node));
+        let mut sorted: Vec<_> = domains.into_iter().collect();
+        sorted.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+        for (suffix, target) in sorted {
+            out.push(format!("DOMAIN-SUFFIX,{suffix},{}", target.action()));
+            if target == Target::Proxy {
+                // A core may skip an outbound which cannot handle UDP.
+                out.push(format!("DOMAIN-SUFFIX,{suffix},REJECT"));
+            }
+        }
+        out.push(format!("MATCH,{}", self.fallback.action()));
+        out.push("MATCH,REJECT".into());
+        Ok(out)
     }
-    ensure!(!safe.is_empty(), "没有识别到受支持的代理节点");
-    let count = safe.len();
-    Ok((safe, total - count))
 }
 
-pub fn rules(s: &Settings, tun: bool) -> Result<Vec<String>> {
-    let mut out = vec![
-        "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve".into(),
-        "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve".into(),
-        "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve".into(),
-        "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve".into(),
-        "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve".into(),
-        "IP-CIDR6,::1/128,DIRECT,no-resolve".into(),
-        "IP-CIDR6,fc00::/7,DIRECT,no-resolve".into(),
-        "IP-CIDR6,fe80::/10,DIRECT,no-resolve".into(),
-    ];
-    let app = |n: &str| -> Result<()> {
-        ensure!(
-            !n.is_empty()
-                && n.len() <= 200
-                && n.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || " ._-()+".contains(c)),
-            "应用规则只接受可执行文件名（如 codex.exe），不能写路径或逗号"
-        );
-        Ok(())
-    };
-    for n in s.direct_apps.iter().chain(&s.proxy_apps) {
-        app(n)?;
-    }
-    if tun {
-        for n in &s.direct_apps {
-            out.push(format!("PROCESS-NAME,{n},DIRECT"));
-        }
-    }
-    for (domains, target) in [
-        (s.direct_domains.as_slice(), "DIRECT"),
-        (s.proxy_domains.as_slice(), "DEV"),
-    ] {
-        for d in domains {
+#[derive(Debug)]
+pub struct Route {
+    pub include_children: bool,
+    pub provider: usize,
+    pub node: Option<String>,
+    pub port: u16,
+    pub apps: Vec<String>,
+    patterns: Vec<String>,
+    rules: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct Plan(pub Vec<Route>);
+
+impl Plan {
+    pub fn compile(s: &Settings) -> Result<Self> {
+        ensure!(s.port >= 1024, "起始端口必须在 1024 到 65535 之间");
+        let mut routes: Vec<Route> = vec![];
+        let mut seen = HashSet::new();
+        let mut sets = BTreeMap::new();
+        for set in &s.rule_sets {
             ensure!(
-                valid_domain(d),
-                "域名规则只接受域名后缀，不接受 URL、通配符、逗号或空格"
+                !set.name.trim().is_empty()
+                    && set.name.trim() == set.name
+                    && set.name.chars().count() <= 48
+                    && !set.name.chars().any(char::is_control)
+                    && set.name != "应用全局",
+                "规则集名称无效"
             );
-            out.push(format!(
-                "DOMAIN-SUFFIX,{},{}",
-                d.to_ascii_lowercase(),
-                target
-            ));
+            ensure!(
+                sets.insert(set.name.to_lowercase(), set.rules()?).is_none(),
+                "规则集名称重复"
+            );
         }
-    }
-    for d in DEFAULT_DIRECT {
-        out.push(format!("DOMAIN-SUFFIX,{d},DIRECT"));
-    }
-    if s.foreign_geosite {
-        out.push("GEOSITE,cn,DIRECT".into());
-    }
-    if tun {
-        for n in &s.proxy_apps {
-            out.push(format!("PROCESS-NAME,{n},DEV"));
+        let mut providers = BTreeMap::new();
+        for (i, exit) in s.providers.iter().enumerate() {
+            ensure!(
+                !exit.name.is_empty()
+                    && exit.name.trim() == exit.name
+                    && exit.name.chars().count() <= 48
+                    && !exit.name.chars().any(char::is_control)
+                    && providers.insert(exit.name.to_lowercase(), i).is_none(),
+                "代理商名称无效或重复"
+            );
         }
-    }
-    for d in DEFAULT_PROXY {
-        out.push(format!("DOMAIN-SUFFIX,{d},DEV"));
-    }
-    if s.foreign_geosite {
-        out.push("GEOSITE,geolocation-!cn,DEV".into());
-    }
-    out.push("MATCH,DIRECT".into());
-    Ok(out)
-}
-fn valid_domain(d: &str) -> bool {
-    d.len() <= 253
-        && d.split('.').all(|p| {
-            !p.is_empty()
-                && p.len() <= 63
-                && !p.starts_with('-')
-                && !p.ends_with('-')
-                && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-        })
-}
-pub fn generate(s: &Settings, mut nodes: Vec<Value>, tun: bool) -> Result<String> {
-    ensure!(s.port >= 1024, "端口必须在 1024 到 65535 之间");
-    ensure!(
-        (1..=nodes.len()).contains(&s.select_node),
-        "select_node 超出可用节点数"
-    );
-    nodes.rotate_left(s.select_node - 1);
-    let names: Vec<Value> = nodes.iter().map(|n| n["name"].clone()).collect();
-    let mut cfg = Mapping::new();
-    set(&mut cfg, "mixed-port", s.port);
-    set(&mut cfg, "allow-lan", false);
-    set(&mut cfg, "bind-address", "127.0.0.1");
-    set(&mut cfg, "mode", "rule");
-    set(&mut cfg, "log-level", "warning");
-    set(
-        &mut cfg,
-        "find-process-mode",
-        if tun { "strict" } else { "off" },
-    );
-    set(&mut cfg, "geo-auto-update", false);
-    if s.foreign_geosite {
-        set(&mut cfg, "geodata-mode", true);
-    }
-    set(&mut cfg, "proxies", Value::Sequence(nodes));
-    let group = serde_yaml_ng::from_str("name: DEV\ntype: select\n")?;
-    let Value::Mapping(mut group) = group else {
-        unreachable!()
-    };
-    set(&mut group, "proxies", Value::Sequence(names));
-    set(
-        &mut cfg,
-        "proxy-groups",
-        Value::Sequence(vec![Value::Mapping(group)]),
-    );
-    set(
-        &mut cfg,
-        "rules",
-        Value::Sequence(rules(s, tun)?.into_iter().map(Value::from).collect()),
-    );
-    if tun {
-        set(
-            &mut cfg,
-            "sniffer",
-            serde_yaml_ng::from_str::<Value>(
-                "enable: true\nparse-pure-ip: true\nforce-dns-mapping: true\noverride-destination: false\nsniff:\n  HTTP: {ports: [80, 8080]}\n  TLS: {ports: [443]}\n  QUIC: {ports: [443]}\n",
-            )?,
-        );
-        set(
-            &mut cfg,
-            "tun",
-            serde_yaml_ng::from_str::<Value>(
-                "enable: true\nstack: system\nauto-route: true\nauto-detect-interface: true\nstrict-route: false\n",
-            )?,
-        );
-        // No system-proxy/registry writes and no DNS hijack in the opt-in profile.
-    }
-    Ok(serde_yaml_ng::to_string(&cfg)?)
-}
+        for app in &s.apps {
+            let provider = *providers
+                .get(&app.provider.to_lowercase())
+                .context("应用引用的代理商不存在")?;
+            let rules = match &app.rule_set {
+                Some(name) => sets
+                    .get(&name.to_lowercase())
+                    .ok_or_else(|| anyhow::anyhow!("应用引用的规则集不存在"))?
+                    .clone(),
+                None => vec!["MATCH,SLYNE".into(), "MATCH,REJECT".into()],
+            };
+            if !app.enabled {
+                continue;
+            }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    const FIXTURE:&[u8]=b"
-mixed-port: 7890
-allow-lan: true
-external-controller: 0.0.0.0:9090
-rules: ['MATCH,REJECT']
-proxies:
-  - {name: Test, type: ss, server: example.invalid, port: 443, cipher: aes-128-gcm, password: demo, skip-cert-verify: true, dialer-proxy: No}
-  - {name: Unsupported, type: custom, server: example.invalid, port: 1}
-";
-    #[test]
-    fn imports_only_supported_nodes_and_keeps_listener_local() {
-        let (nodes, skipped) = sanitize_nodes(parse_subscription(FIXTURE).unwrap()).unwrap();
-        assert_eq!(skipped, 1);
-        let cfg: Value =
-            serde_yaml_ng::from_str(&generate(&Settings::default(), nodes, false).unwrap())
-                .unwrap();
-        assert_eq!(cfg["mixed-port"].as_u64(), Some(17891));
-        assert_eq!(cfg["allow-lan"].as_bool(), Some(false));
-        assert_eq!(cfg["bind-address"].as_str(), Some("127.0.0.1"));
-        assert!(cfg.get("external-controller").is_none() && cfg.get("tun").is_none());
-        assert!(cfg["proxies"][0].get("dialer-proxy").is_none());
-        assert_eq!(cfg["proxies"][0]["skip-cert-verify"].as_bool(), Some(false));
-        assert_eq!(
-            cfg["rules"].as_sequence().unwrap().last().unwrap().as_str(),
-            Some("MATCH,DIRECT")
-        );
-    }
-    #[test]
-    fn direct_games_and_domestic_rules_precede_dev_app_and_default_is_direct() {
-        let s = Settings::default();
-        let rules = rules(&s, true).unwrap();
-        let pos = |x: &str| rules.iter().position(|r| r == x).unwrap();
-        assert!(pos("PROCESS-NAME,steam.exe,DIRECT") < pos("PROCESS-NAME,codex.exe,DEV"));
-        assert!(pos("DOMAIN-SUFFIX,qq.com,DIRECT") < pos("PROCESS-NAME,codex.exe,DEV"));
-        assert!(pos("PROCESS-NAME,codex.exe,DEV") < pos("MATCH,DIRECT"));
-        assert!(
-            !super::rules(&s, false)
-                .unwrap()
+            let pat = pattern(&app.path)?;
+            ensure!(
+                seen.insert(if pat.starts_with('/') {
+                    pat.clone()
+                } else {
+                    pat.to_lowercase()
+                }),
+                "同一应用只能启用一次"
+            );
+            ensure!(
+                !app.path
+                    .replace('/', "\\")
+                    .eq_ignore_ascii_case(&s.core.to_string_lossy().replace('/', "\\"))
+                    && !app
+                        .path
+                        .replace('/', "\\")
+                        .eq_ignore_ascii_case(&s.proxifyre.to_string_lossy().replace('/', "\\")),
+                "不能将代理内核加入接管列表"
+            );
+            let index = routes
                 .iter()
-                .any(|x| x.starts_with("PROCESS-NAME"))
-        );
+                .position(|r| {
+                    r.include_children == app.include_children
+                        && r.provider == provider
+                        && r.node == app.node
+                        && r.rules == rules
+                })
+                .unwrap_or(routes.len());
+            if index == routes.len() {
+                let Some(port) = s.port.checked_add(u16::try_from(index)?) else {
+                    bail!("端口不足，请降低起始端口");
+                };
+                routes.push(Route {
+                    include_children: app.include_children,
+                    port,
+                    provider,
+                    node: app.node.clone(),
+                    apps: vec![],
+                    patterns: vec![],
+                    rules,
+                });
+            }
+            routes[index].apps.push(app.path.clone());
+            routes[index].patterns.push(pat);
+        }
+        ensure!(!routes.is_empty(), "请先添加并启用至少一个应用");
+        Ok(Self(routes))
     }
-    #[test]
-    fn rejects_subscription_format_and_rule_injection() {
-        assert!(parse_subscription(b"proxy-providers: {}").is_err());
-        assert!(parse_subscription(b"<html>login</html>").is_err());
-        let s = Settings {
-            proxy_domains: vec!["foo.com,REJECT".into()],
-            ..Settings::default()
-        };
-        assert!(rules(&s, false).is_err());
-        let s = Settings {
-            direct_apps: vec!["cmd.exe,DIRECT".into()],
-            ..Settings::default()
-        };
-        assert!(rules(&s, true).is_err());
+
+    pub fn port_for(&self, path: &str) -> Result<u16> {
+        let key = pattern(path)?;
+        self.0
+            .iter()
+            .find(|r| {
+                r.patterns.iter().any(|p| {
+                    if p.starts_with('/') {
+                        p == &key
+                    } else {
+                        p.to_lowercase() == key.to_lowercase()
+                    }
+                })
+            })
+            .map(|r| r.port)
+            .ok_or_else(|| anyhow::anyhow!("该应用没有启用"))
     }
-    #[test]
-    fn picks_requested_node_without_a_probe_or_direct_fallback() {
-        let (nodes, _) = sanitize_nodes(parse_subscription(FIXTURE).unwrap()).unwrap();
-        let mut second = nodes[0].clone();
-        second["name"] = Value::from("Node-002");
-        let s = Settings {
-            select_node: 2,
-            ..Settings::default()
-        };
-        let config: Value =
-            serde_yaml_ng::from_str(&generate(&s, vec![nodes[0].clone(), second], false).unwrap())
-                .unwrap();
-        assert_eq!(config["proxy-groups"][0]["type"].as_str(), Some("select"));
-        assert_eq!(
-            config["proxy-groups"][0]["proxies"][0].as_str(),
-            Some("Node-002")
-        );
-        assert_eq!(
-            config["proxy-groups"][0]["proxies"]
-                .as_sequence()
-                .unwrap()
-                .len(),
-            2
-        );
+
+    pub fn redirector(&self) -> serde_json::Value {
+        let proxies: Vec<_> = self
+            .0
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "appNames":r.patterns, "socks5ProxyEndpoint":format!("127.0.0.1:{}", r.port),
+                    "supportedProtocols":["TCP","UDP"], "supportedAddressFamilies":["IPv4","IPv6"],
+                    "includeChildren":r.include_children
+                })
+            })
+            .collect();
+        serde_json::json!({"logLevel":"Info","bypassLan":false,"proxies":proxies,"excludes":["**\\slyne.exe","**\\Slyne.Desktop.exe","**\\mihomo*.exe","**\\ProxiFyre.exe"],
+            "dns":{"mode":"Direct"}})
+    }
+
+    pub fn mihomo(&self, s: &Settings, local: bool) -> Result<(String, usize, usize)> {
+        let mut catalogs = BTreeMap::new();
+        let mut selected = BTreeMap::new();
+        let mut targets = Vec::new();
+        let mut skipped = 0;
+        for r in &self.0 {
+            let provider = &s.providers[r.provider];
+            let nodes = match catalogs.entry(r.provider) {
+                std::collections::btree_map::Entry::Occupied(v) => v.into_mut(),
+                std::collections::btree_map::Entry::Vacant(v) => {
+                    let (list, n) = crate::nodes::load_nodes(provider)
+                        .with_context(|| format!("无法载入代理商「{}」", provider.name))?;
+                    skipped += n;
+                    v.insert(list)
+                }
+            };
+            let pos = if let Some(name) = &r.node {
+                nodes
+                    .iter()
+                    .position(|v| v["name"].as_str() == Some(name))
+                    .context("已选择的节点不在当前订阅中，请重新指定")?
+            } else {
+                provider
+                    .select_node
+                    .checked_sub(1)
+                    .context("节点序号从 1 开始")?
+            };
+            let mut node = nodes.get(pos).context("节点序号超出可用节点范围")?.clone();
+            let target = format!("provider-{}-{pos}", r.provider);
+            targets.push(target.clone());
+            if selected.contains_key(&target) {
+                continue;
+            }
+            node["name"] = Value::from(target.clone());
+            if !local {
+                ensure!(
+                    node["type"] != "http"
+                        && node["udp"].as_bool() != Some(false)
+                        && (node["type"] != "socks5" || node["udp"].as_bool() == Some(true)),
+                    "自动接管需要支持 UDP 的节点。请更换节点或使用轻量模式"
+                );
+            }
+            if matches!(
+                node["server"].as_str(),
+                Some("127.0.0.1" | "localhost" | "::1")
+            ) {
+                ensure!(
+                    !self
+                        .0
+                        .iter()
+                        .any(|r| Some(u64::from(r.port)) == node["port"].as_u64()),
+                    "上游节点与本地监听端口冲突"
+                );
+            }
+            selected.insert(target, node);
+        }
+        let count = selected.len();
+        let mut sub = BTreeMap::new();
+        let mut listeners = vec![];
+        let mut sniff = false;
+        for (r, target) in self.0.iter().zip(targets) {
+            let name = format!("app-{}", r.port);
+            listeners.push(serde_json::json!({
+                "type":"mixed","name":name,"port":r.port,"listen":"127.0.0.1",
+                "udp":true,"rule":name
+            }));
+            let rules: Vec<_> = r
+                .rules
+                .iter()
+                .map(|line| match line.strip_suffix(",SLYNE") {
+                    Some(prefix) => format!("{prefix},{target}"),
+                    None => line.clone(),
+                })
+                .collect();
+            sub.insert(name, rules);
+            sniff |= r.rules.iter().any(|v| v.starts_with("DOMAIN-"));
+        }
+        let mut cfg = serde_json::json!({
+            "mode":"rule", "allow-lan":false, "bind-address":"127.0.0.1",
+            "find-process-mode":"off", "geo-auto-update":false, "log-level":"silent",
+            "ipv6":true, "listeners":listeners, "sub-rules":sub, "rules":["MATCH,REJECT"],
+            "proxies":selected.into_values().collect::<Vec<_>>()
+        });
+        if sniff {
+            cfg["sniffer"] = serde_json::json!({
+                "enable":true, "parse-pure-ip":true, "override-destination":false,
+                "sniff":{"HTTP":{"ports":[80,8080]},"TLS":{"ports":[443,8443]},"QUIC":{"ports":[443]}}
+            });
+        }
+        Ok((serde_yaml_ng::to_string(&cfg)?, count, skipped))
     }
 }

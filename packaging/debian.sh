@@ -7,17 +7,17 @@ root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 arch=$(dpkg --print-architecture)
 mkdir -p "$root/DEBIAN" "$root/usr/bin" "$(dirname "$out")"
-install -m 755 "$bin" "$root/usr/bin/relay-rs"
+install -m 755 "$bin" "$root/usr/bin/slyne"
 cat > "$root/DEBIAN/control" <<CONTROL
-Package: relay-rs
+Package: slyne
 Version: $version
 Architecture: $arch
 Maintainer: Meng Wang <mengw.ex@gmail.com>
 Section: net
 Priority: optional
 Depends: libc6 (>= 2.35)
-Homepage: https://github.com/mengwEX/relay-rs
-Description: Direct-by-default proxy launcher for development tools
+Homepage: https://github.com/mengwEX/slyne
+Description: Per-application proxy launcher
  Configure a separately installed Mihomo
  core and a subscription or manual node before using the loopback listener.
 CONTROL

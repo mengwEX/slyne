@@ -1,35 +1,79 @@
-# Relay RS
+# Slyne
 
-面向 Windows、macOS 和 Linux 的本地分流代理。Rust CLI 负责导入订阅、生成规则、管理和启动内核；网络数据面复用 Mihomo，支持导入订阅或手动添加节点。当前不是从零重写所有代理协议，也没有常驻托盘或 GUI。
+Slyne 是按应用管理代理的 Windows 桌面工具。选择应用、代理商和节点，再指定「应用全局」或一个可复用的规则集。只把匹配的应用和获准继承的子进程交给代理。未匹配的流量继续使用电脑原来的网络路径。
 
-## 安装包
+| 应用 | 代理商 | 节点 | 策略 | 范围 |
+| --- | --- | --- | --- | --- |
+| Codex | 工作订阅 | 香港 | 应用全局 | 包含 Agent 和它启动的工具 |
+| Chrome | 工作订阅 | 日本 | 浏览器 | 包含子进程 |
+| Edge | 家用订阅 | 新加坡 | 浏览器 | 包含子进程 |
+| 单独打开的终端、游戏 | 未选择 | — | 不接管 | 不匹配上述进程树时 |
 
-[私有发布页](https://github.com/mengwEX/relay-rs/releases)提供 Windows x64 `.msi`、macOS Apple Silicon / Intel 通用 `.pkg`、Debian/Ubuntu amd64 `.deb`，并附无需安装的二进制压缩包。这是命令行应用。Windows MSI 仅安装到当前用户并更新其 PATH；macOS 安装至 `/usr/local/bin`；Linux 安装至 `/usr/bin`。这些私有测试包未签名，安装不会启动代理、安装服务或调整系统网络。Mihomo 内核、订阅和证书均不包含在包内。
+以上是配置示例。首次启动没有预选应用、真实订阅或后台服务。
 
-## 推荐：不改电脑的全局网络
+## 开始使用
 
-1. 下载 [Mihomo 官方发行版](https://github.com/MetaCubeX/mihomo/releases)，将 `mihomo.exe` 放到自己的工具目录。安装上面的 Relay RS 包，或自行用 `cargo build --locked --release` 构建。
-2. 在自己的配置目录运行 `relay-rs init` 生成 `relay.toml`，设置 `core`。在自己的 PowerShell 用环境变量 `RELAY_SUBSCRIPTION_URL` 设置自己的订阅链接，或配置 `subscription_file` 指向本地 YAML。也可用 `[[manual]]` 配置代理地址。订阅链接是凭据，请勿发到聊天、提交到 Git 或放进 PowerShell 命令历史；可从本地密钥管理或交互读取后设置进程环境。
-3. 运行 `relay-rs.exe check` 检查配置，`relay-rs.exe run` 启动。默认只监听 `127.0.0.1:17891`，不写系统代理、不启用 TUN、不设开机启动。若端口占用，在配置中换端口。
-4. 在支持单应用代理设置的应用中填 `http://127.0.0.1:17891`，或单独启动代理浏览器配置。比如另开一个 Edge 配置：`msedge.exe --user-data-dir="%LOCALAPPDATA%\RelayEdge" --proxy-server=http://127.0.0.1:17891`（此例为 cmd 语法）。终端/Codex CLI 则用 `relay-rs.exe exec -- pwsh` 或 `relay-rs.exe exec -- codex`。环境变量只传给这次启动的进程和其子进程；应用不遵守代理环境变量时，这个方式不起作用。
+1. 打开 `Slyne.Desktop.exe`，点击 **导入订阅**。在「代理商」粘贴服务商提供的 HTTPS 订阅链接，查看识别到的节点并选择默认节点。名称留空时使用链接的主机名。点击 **保存代理商**。也可选择本地文件，或手动填写 SOCKS5 地址。
+2. 常规应用直接使用 **应用全局**。如需分流，在 **规则集** 新建一份，例如「浏览器」。填入要代理或直连的域名，每行一个，并为其余连接选择走代理或直连。规则集只决定连接的去向，不绑定代理商或节点。
+3. 在 **应用代理 → 添加应用** 选择正在运行的程序或浏览本地 EXE。按完整路径匹配，同名但位于其他目录的程序独立配置。选择代理商、节点、策略和是否包含子进程。之后可以在应用列表直接切换前三项。
+4. 在 **运行设置** 确认接入方式和内核路径，回到首页点击 **启动代理**。运行中修改配置时点 **应用更改** 重启会话。重启会中断现有代理连接，切换期间没有断网保护。停用所有应用会停止会话。
+5. 关闭窗口会保留托盘图标。双击图标恢复窗口，右键可停止代理或退出。打开应用选择面板时才枚举进程。平时不自动测速、刷新订阅或轮询连接列表。
 
-浏览器中的 GitHub、OpenAI、Google、YouTube 等按默认列表代理。内网、常见国内站点和未知地址直连，可通过 `direct_domains`、`proxy_domains` 添加域名后缀。希望更广的海外分类时可明确开启 `foreign_geosite`；这会增加首次运行的地域规则下载和资源开销，默认关闭。默认模式中，没配置代理的游戏及其他应用不会经过本软件。
+## Windows 运行条件
 
-## Agent 操作
+桌面端使用 .NET Framework 4.8，配套的 `slyne.exe` 负责配置和进程管理。将两者放在同一目录。Windows x64 构建可使用以下目录结构，或在界面中指定可信的可执行文件。
 
-- `relay-rs init`：生成配置，不覆盖现有文件。所有命令可用 `--config` 指定配置文件。
-- `relay-rs check --json`：验证订阅和内核配置，返回节点数量与运行模式，不启动代理、不输出链接或节点凭据。
-- `relay-rs status --json`：快速读取本地端口是否可连接，不下载订阅。端口可连接不代表确认了监听进程的身份。
-- `relay-rs run`：在前台启动。需要代理的命令使用 `relay-rs exec -- <程序> [参数]`，环境只传给该程序和子进程。
+```text
+Slyne/
+  Slyne.Desktop.exe
+  Slyne.Desktop.exe.config
+  slyne.exe
+  engines/
+    mihomo.exe
+    ProxiFyre/
+      ProxiFyre.exe
+      ...便携版随附的 DLL 和配置文件
+```
 
-JSON 输出带 `schema` 和 `ok`；操作失败退出码非零。无需点界面、无需 MCP 服务。Agent 不应把订阅凭据放进工具结果或会话。
+- **按应用接管**使用 [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35) 和 [ProxiFyre v2.11.0 x64 便携版](https://github.com/wiresock/proxifyre/releases/tag/v2.11.0)。需已安装 [Windows Packet Filter x64 驱动](https://github.com/wiresock/ndisapi/releases/tag/v3.6.2) 和 [Visual C++ x64 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)。自动接管需要支持 UDP 的节点。不要同时启动另一个 ProxiFyre 实例或全机 TUN。
+- **包含子进程**默认开启。请从托盘退出后以管理员身份运行 Slyne，以便启动 Windows ETW 进程跟踪。未收到跟踪启动确认时会中止启动。仅匹配 EXE 本身时可取消此项，普通权限下系统或受保护进程可能无法识别。
+- **轻量模式**只运行 Mihomo，无需驱动。按应用行中显示的本地端口手动设置代理，或从列表启动应用。Chrome、Edge、Brave 和 Vivaldi 使用独立浏览器目录，其他应用通过代理环境变量接入。应用可能忽略变量或复用既有进程。此模式不提供透明接管。
+- Slyne 的 MSI 和仓库 CI 压缩包只含自有程序，安装不会修改系统代理、启动驱动或启用开机启动。使用便携目录时可单独放入上述第三方组件。开发构建未签名。
 
-## 可选：按 Windows 应用自动选路
+### 进程树与网络边界
 
-关闭 Clash 的 TUN，再用管理员终端运行 `relay-rs.exe run --tun`，按需要设置 `proxy_apps` 与 `direct_apps` 中的 EXE 文件名。配置顺序是内网 → 直连游戏进程 → 用户域名规则 → 常见国内域名 → 选中的开发进程 → 国外站点 → 直连。TUN 仍会看见全机流量，不能保证对游戏零影响；对延迟敏感时用默认模式。IP-only 或无法识别域名的流量按进程或默认规则处理，未找到进程时不会代理所有流量。没有修改 Windows 代理设置或注册表的步骤。
+例如 `Codex.exe → agent.exe → bash.exe → git.exe`，可识别的子孙进程继承 Codex 的配置。独立启动的 Bash 不会因为名称相同而被接管。显式指定的子应用优先使用自己的策略。应用把工作交给独立系统服务、已运行的共享进程、WSL 虚拟机或远程工作区时，Windows 进程树未必能将请求归属到父应用。详见 [ProxiFyre 的子进程规则](https://github.com/wiresock/proxifyre/blob/v2.11.0/docs/configuration.md#child-processes)。
 
-## 订阅与凭据
+自动接管针对可归属的 IPv4 / IPv6 新建 TCP、UDP 连接。建议启动后重新打开长连接应用。系统 DNS 与端口 53 保持原状，不做全机 DNS 重定向。回环、分片、非 TCP/UDP 和无法识别归属的流量不保证接管。过滤驱动和进程跟踪仍有开销，无法保证游戏零延迟。对后台负载敏感时可停止代理或使用轻量模式。
 
-当前的订阅读取器接受带顶层 `proxies:` 节点列表的配置。导入节点配置，不执行订阅里的规则、脚本、控制接口或自动更新；当前不支持仅有 `proxy-providers`、Base64 编码或订阅重定向的响应。会拒绝或跳过不支持的节点，并维持 TLS 证书校验。真实订阅没经过测试时，不应假设某个节点可用。手动 `select_node` 按有效节点顺序从 1 开始选；目前没有后台测速。订阅下载默认不借用系统代理，必要时可显式指定 `bootstrap_proxy`。生成的凭据配置仅在运行时写入用户临时目录，组织权限取决于本机用户；正常退出删除，强制杀进程后可能残留。
+## 规则与订阅
 
-测试：`cargo test --locked`。运行 `check --tun` 只做内核配置检查，不会启动 TUN。Windows CI 编译与单元测试不等于真实 Windows 网络、订阅服务或游戏延迟验收。
+- 域名按后缀匹配，包含子域。更具体的后缀优先，例如 `intranet.example.com` 可覆盖 `example.com`。同一后缀不可同时指定两种动作。全局策略不引用任何规则集。
+- 透明转发时，域名识别依赖可见的 HTTP Host、TLS SNI 或 QUIC 信息。纯 IP、ECH 和部分非标准端口的连接可能无法识别，执行该规则集的未匹配策略。全局策略和规则集里的「走代理」均使用应用选择的节点。
+- 支持带 `proxies` 列表的 Clash YAML、常用小火箭订阅中的明文或 Base64 分享链接列表，以及部分 `[Proxy]` 条目。导入器识别常见 SS、SSR、VMess、VLESS、Trojan、Hysteria2、TUIC、HTTP、SOCKS5 节点，各种输入格式支持的参数不同。仅含远程 `proxy-providers` 的配置、特殊插件、重写和脚本不在兼容范围内。订阅中的 DNS、分流、控制接口不会接管本机。每份订阅上限 2 MiB、512 个节点。识别到节点不等于服务可达。
+- 桌面端把链接和节点凭据用 Windows DPAPI 加密后保存在 `%LOCALAPPDATA%\Slyne\profile.json`。应用路径、规则、代理商及节点名称会保留为可读文本。启动使用本地缓存，需要更新时在代理商页面刷新并保存。按名称保留已选节点，更新缺少使用中的名称时会提示先切换。请勿将订阅、个人配置或运行时临时目录发给他人。
+- 运行时只将用到的节点写入临时内核配置。正常退出清理临时文件，异常终止可能残留。不同应用仅在策略、代理商、节点和子进程选项一致时共享入口。无系统 TUN、全局代理规则或后台地域库下载。
+
+## 构建与命令行
+
+安装 Rust stable。Windows 还需要 MSVC、.NET SDK 和 .NET Framework 4.8 开发包。
+
+```powershell
+cargo build --locked --release
+dotnet build desktop -c Release
+Copy-Item target/release/slyne.exe desktop/bin/Release/net48/
+& .\desktop\bin\Release\net48\Slyne.Desktop.exe
+```
+
+命令行使用独立的 `slyne.toml`。运行 `slyne init` 生成[示例配置](slyne.example.toml)，保留已有文件。旧版 `relay.toml` 不会自动转换，原来的通用域名规则需要改为具名规则集，并明确分配给应用。
+
+| 命令 | 用途 |
+| --- | --- |
+| `slyne plan` | 离线查看应用和入口端口 |
+| `slyne check --json` | 读取选用的节点并让 Mihomo 解析配置，不启动接管 |
+| `slyne run` | Windows 自动接管，Ctrl+C 停止 |
+| `slyne run --local` | Windows、macOS、Linux 显式代理，后两者使用可执行文件的绝对路径 |
+| `slyne exec -- <程序完整路径> [参数]` | 传入该应用对应的代理环境变量 |
+| `slyne status --json` | 检查本地端口可达性，不验证进程身份 |
+
+所有命令可用 `--config` 指定文件。订阅可由 `subscription_file` 或以 `SLYNE_SUBSCRIPTION_` 开头的环境变量提供。不要把真实链接写入仓库。
