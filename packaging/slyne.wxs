@@ -25,16 +25,10 @@
     </StandardDirectory>
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="Slyne">
-        <Component Id="SlyneCliFile" Guid="457ffce9-c37d-4a62-8cf7-82f5baefa326">
-          <File Id="SlyneExe" Source="$(var.Payload)" KeyPath="yes" />
-        </Component>
-        <Component Id="SlyneDesktopFile" Guid="a61b3d6e-6ff7-4dcb-a2da-c1eae9d3e1ef">
-          <File Id="SlyneDesktop" Source="$(var.Desktop)" KeyPath="yes" />
-        </Component>
-        <Component Id="SlyneDesktopConfigFile" Guid="9156781a-8145-449f-8841-63b69f0d0f42">
-          <File Id="DesktopConfig" Source="$(var.Desktop).config" KeyPath="yes" />
-        </Component>
         <Component Id="SlyneCommand" Guid="c3b4a55c-4ef9-4fbf-8141-0ff86505f196">
+          <File Id="SlyneExe" Source="$(var.Payload)" />
+          <File Id="SlyneDesktop" Source="$(var.Desktop)" />
+          <File Id="DesktopConfig" Source="$(var.Desktop).config" />
           <RegistryValue Root="HKCU" Key="Software\Slyne" Name="InstallFolder"
                          Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
           <Environment Id="SlynePath" Name="PATH" Value="[INSTALLFOLDER]" Part="last"
@@ -45,9 +39,6 @@
     </StandardDirectory>
     <Feature Id="Slyne" Title="Slyne">
       <ComponentRef Id="SlyneCommand" />
-      <ComponentRef Id="SlyneCliFile" />
-      <ComponentRef Id="SlyneDesktopFile" />
-      <ComponentRef Id="SlyneDesktopConfigFile" />
       <ComponentRef Id="SlyneStartMenuShortcut" />
       <ComponentRef Id="SlyneDesktopShortcut" />
     </Feature>
