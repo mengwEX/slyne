@@ -3,10 +3,22 @@
 param(
     [switch]$Publish,
     [string]$Wix = (Join-Path $PSScriptRoot '..\.wix\wix.exe'),
+    [ValidatePattern('^[A-Fa-f0-9]{40}$')]
+    [string]$SigningThumbprint,
+    [string]$SignTool = 'signtool.exe',
     [string]$Notes = 'Windows x64. Install the MSI or extract the portable archive. External engines are distributed separately.'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+function Add-ReleaseSignature([string]$File) {
+    & $SignTool sign /sha1 $SigningThumbprint /fd SHA256 /tr 'http://timestamp.digicert.com' /td SHA256 $File
+    if ($LASTEXITCODE) { throw "Authenticode signing failed for $File" }
+    & $SignTool verify /pa /tw $File
+    if ($LASTEXITCODE) { throw "Authenticode verification failed for $File" }
+}
+
+$signingDirectory = $null
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     if (-not (Test-Path -LiteralPath $Wix -PathType Leaf)) { throw 'Install WiX with dotnet tool install --tool-path .wix wix --version 5.0.2' }
@@ -48,9 +60,18 @@ try {
     if ($LASTEXITCODE) { throw 'Desktop build failed' }
     $exe = (Resolve-Path target/release/slyne.exe).Path
     $ui = (Resolve-Path desktop/bin/Stable/net48/Slyne.Desktop.exe).Path
+    if ($SigningThumbprint) {
+        $signingDirectory = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("slyne-signing-" + [Guid]::NewGuid()))
+        Copy-Item -LiteralPath @($exe, $ui, "$ui.config") -Destination $signingDirectory.FullName
+        $exe = Join-Path $signingDirectory.FullName 'slyne.exe'
+        $ui = Join-Path $signingDirectory.FullName 'Slyne.Desktop.exe'
+        Add-ReleaseSignature $exe
+        Add-ReleaseSignature $ui
+    }
     New-Item -ItemType Directory -Force dist | Out-Null
     & $Wix build -arch x64 -d "Version=$version" -d "Payload=$exe" -d "Desktop=$ui" -o $msi packaging/slyne.wxs
     if ($LASTEXITCODE) { throw 'MSI build failed' }
+    if ($SigningThumbprint) { Add-ReleaseSignature $msi }
     Compress-Archive -Path $exe, $ui, "$ui.config", slyne.example.toml, README.md -DestinationPath $zip -Force
     $files = @($msi, $zip)
     Get-FileHash -Algorithm SHA256 -LiteralPath $files | Format-List Path, Hash
@@ -81,4 +102,13 @@ try {
     $release = Invoke-RestMethod @api -Uri "$repo/releases/$id" -Method Patch -ContentType 'application/json' -Body '{"draft":false,"make_latest":"true"}'
     Write-Output $release.html_url
 }
-finally { Pop-Location }
+finally {
+    if ($signingDirectory) {
+        foreach ($name in @('slyne.exe', 'Slyne.Desktop.exe', 'Slyne.Desktop.exe.config')) {
+            $file = Join-Path $signingDirectory.FullName $name
+            if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
+        }
+        Remove-Item -LiteralPath $signingDirectory.FullName
+    }
+    Pop-Location
+}

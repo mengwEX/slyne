@@ -13,7 +13,7 @@ Slyne 是按应用管理代理的 Windows 桌面工具。选择应用、代理�
 
 ## 下载与更新
 
-从 [GitHub 正式版](https://github.com/mengwEX/slyne/releases/latest) 下载 Windows x64 MSI，安装后从开始菜单打开 Slyne。也可以解压便携包。两者使用同一份用户配置。首次从 0.3 或更早版本迁移时，请先退出旧版。第三方内核与驱动需单独准备，详见下方运行条件。
+从 [GitHub 正式版](https://github.com/mengwEX/slyne/releases/latest) 下载 Windows x64 MSI，安装后从桌面或开始菜单打开 Slyne。也可以解压便携包。两者使用同一份用户配置。首次从 0.3 或更早版本迁移时，请先退出旧版。第三方内核与驱动需单独准备，详见下方运行条件。
 
 - 从 0.4.0 起，正式版启动时和运行期间每 6 小时读取一次 [GitHub 最新正式版](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)。仅查询版本信息，无需 GitHub 账号或令牌。草稿、预发布、分支推送和普通构建不会触发升级。可在「运行设置 → 软件更新」关闭自动检查，或随时点击「检查更新」。
 - 窗口右下角和托盘菜单会显示可用版本。在「运行设置」点击下载，程序用 [GitHub 提供的文件摘要](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) 校验大小和 SHA-256，并在启动安装前核对 MSI 产品、升级标识和版本。未确认安装时不会退出代理。更新安装会中断当前会话，完成后请从开始菜单重新打开。
@@ -78,6 +78,8 @@ dotnet tool install --tool-path .wix wix --version 5.0.2
 # 确认发布时才使用下面的命令
 ./packaging/publish.ps1 -Publish -Notes "更新说明"
 ```
+
+执行 Authenticode 签名时，在 Windows 构建机的当前用户证书库中配置受信任的代码签名证书。向发布脚本传入 `-SigningThumbprint`，并使用 `-SignTool` 指定 Windows SDK 中的工具路径。脚本对两个 EXE 和最终 MSI 签名，加上时间戳，并在上传前验证。没有签名凭据的 GitHub Actions 发布仍生成未签名包。详见 [Microsoft SignTool 文档](https://learn.microsoft.com/windows/win32/seccrypto/using-signtool-to-sign-a-file)。
 
 ## 构建与命令行
 
