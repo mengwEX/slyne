@@ -64,6 +64,114 @@ pub fn instance(channel: &str, handoff: bool) -> Result<Handle> {
     }
 }
 
+// Wait in the kernel between directory changes. Profile saves are atomic
+// renames. Coalesce a burst and ignore other files such as the session lock.
+pub fn watch_profile(root: &Path, mut changed: impl FnMut()) -> Result<()> {
+    use windows_sys::Win32::{
+        Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
+        Storage::FileSystem::*,
+    };
+    std::fs::create_dir_all(root)?;
+    let path = root.join("profile.json");
+    let stamp = || {
+        std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len())))
+    };
+    let raw = unsafe {
+        FindFirstChangeNotificationW(
+            wide(root).as_ptr(),
+            0,
+            FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE,
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error().into());
+    }
+    let mut last = stamp();
+    changed();
+    while unsafe { WaitForSingleObject(raw, INFINITE) } == WAIT_OBJECT_0 {
+        if unsafe { FindNextChangeNotification(raw) } == 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(90));
+        let next = stamp();
+        if next != last {
+            last = next;
+            changed();
+        }
+    }
+    unsafe {
+        FindCloseChangeNotification(raw);
+    }
+    Err(io::Error::last_os_error().into())
+}
+
+// Read an EXE's icon resources off the UI thread. No application is launched.
+pub fn app_icon(path: &str) -> Option<rune::Pixels> {
+    use windows_sys::Win32::{
+        Graphics::Gdi::*,
+        UI::{
+            Shell::ExtractIconExW,
+            WindowsAndMessaging::{DI_NORMAL, DestroyIcon, DrawIconEx},
+        },
+    };
+    let path = crate::targets::resolve(path)
+        .ok()?
+        .into_iter()
+        .find(|p| Path::new(p).is_file())?;
+    let mut icon = null_mut();
+    // SAFETY: one HICON and a top-down 32x32 BGRA DIB. The DC releases its
+    // bitmap before we delete it, and pixels are copied before teardown.
+    unsafe {
+        if ExtractIconExW(wide(path).as_ptr(), 0, &mut icon, null_mut(), 1) != 1 || icon.is_null() {
+            return None;
+        }
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            DestroyIcon(icon);
+            return None;
+        }
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = 32;
+        info.bmiHeader.biHeight = -32;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        let mut data = null_mut();
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut data, null_mut(), 0);
+        let mut pixels = None;
+        if !bitmap.is_null() {
+            let prev = SelectObject(dc, bitmap);
+            if !prev.is_null() && !data.is_null() {
+                data.cast::<u8>().write_bytes(0, 4096);
+                if DrawIconEx(dc, 0, 0, icon, 32, 32, 0, null_mut(), DI_NORMAL) != 0 {
+                    GdiFlush();
+                    pixels = Some(std::slice::from_raw_parts(data.cast::<u8>(), 4096).to_vec());
+                }
+                SelectObject(dc, prev);
+            }
+            DeleteObject(bitmap);
+        }
+        DeleteDC(dc);
+        DestroyIcon(icon);
+        let mut pixels = pixels?;
+        if !pixels.chunks_exact(4).any(|p| p[3] != 0) {
+            return None;
+        }
+        for p in pixels.chunks_exact_mut(4) {
+            p.swap(0, 2);
+            let a = u32::from(p[3]);
+            if a > 0 && a < 255 {
+                for c in &mut p[..3] {
+                    *c = (u32::from(*c) * 255 / a).min(255) as u8;
+                }
+            }
+        }
+        Some(rune::Pixels::from_rgba(32, 32, pixels))
+    }
+}
+
 pub fn admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }

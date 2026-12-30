@@ -128,7 +128,13 @@ struct ImportReport {
 
 pub fn import(mut provider: Provider, link: Option<String>) -> Result<Provider> {
     provider.catalog = None;
-    let file = settings_file(&json!({"providers": [provider.config(0)]}))?;
+    let mut source = provider.config(0);
+    if link.is_some() {
+        let via = crate::session::proxy(&Profile::root(crate::CHANNEL)?)
+            .or_else(crate::windows::internet_proxy);
+        source["bootstrap_proxy"] = json!(via);
+    }
+    let file = settings_file(&json!({"providers": [source]}))?;
     let mut command = run_command(file.path())?;
     if let Some(link) = &link {
         command.env("SLYNE_SUBSCRIPTION_0", link);

@@ -295,7 +295,10 @@ impl Profile {
             .open(root.join(".profile.lock"))
             .context("配置正在写入，请稍后重试")?;
         let (current, changes) = Self::load_with_changes(root)?;
-        ensure!(&current == before, "配置已被另一个进程修改，请重新加载");
+        ensure!(
+            &current == before,
+            "配置已在其他窗口或命令行更改。请返回列表查看最新内容，再继续编辑。"
+        );
         if !changes.is_empty() {
             let mut backup = tempfile::Builder::new()
                 .prefix("profile-before-merge-")

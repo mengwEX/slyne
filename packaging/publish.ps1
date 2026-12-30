@@ -87,7 +87,21 @@ try {
     if ($LASTEXITCODE) { throw 'MSI build failed' }
     if ($SigningThumbprint) { Add-ReleaseSignature $msi }
     Compress-Archive -Path $exe, $ui, $filter, $license, $notice, slyne.example.toml, README.md -DestinationPath $zip -Force
-    $files = @($msi, $zip, $sources)
+    # The release CDN remains usable when GitHub throttles anonymous API clients.
+    $manifest = Join-Path $PWD 'dist/slyne-update.json'
+    $releaseInfo = @{
+        tag_name = $tag
+        draft = $false
+        prerelease = $false
+        assets = @(@{
+            name = "$name.msi"
+            state = 'uploaded'
+            size = (Get-Item -LiteralPath $msi).Length
+            digest = 'sha256:' + (Get-FileHash -LiteralPath $msi).Hash.ToLowerInvariant()
+        })
+    } | ConvertTo-Json -Depth 4 -Compress
+    [IO.File]::WriteAllText($manifest, $releaseInfo)
+    $files = @($msi, $zip, $sources, $manifest)
     Get-FileHash -Algorithm SHA256 -LiteralPath $files | Format-List Path, Hash
     if (!$Publish) { return }
 

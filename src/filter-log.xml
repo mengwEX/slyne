@@ -6,7 +6,7 @@
   <rules>
     <logger name="*" level="Info" writeTo="startup">
       <filters defaultAction="Ignore">
-        <when condition="starts-with('${message}', 'Successfully associated ') or starts-with('${message}', 'includeChildren is set for ') or contains('${message}', 'Process tree tracking for includeChildren rules is running') or contains('${message}', 'Child-process inheritance (includeChildren) is DISABLED') or contains('${message}', 'ETW session stopped unexpectedly') or equals('${message}', 'ProxiFyre Service is running...')" action="Log" />
+        <when condition="starts-with('${message}', 'Successfully associated ') or starts-with('${message}', 'includeChildren is set for ') or contains('${message}', 'Slyne live parent lookup enabled') or contains('${message}', 'Process tree tracking for includeChildren rules is running') or contains('${message}', 'Child-process inheritance (includeChildren) is DISABLED') or contains('${message}', 'ETW session stopped unexpectedly') or equals('${message}', 'ProxiFyre Service is running...')" action="Log" />
       </filters>
     </logger>
   </rules>

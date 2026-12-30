@@ -59,26 +59,45 @@ if (!$content.Contains($anchor)) { throw 'Unexpected upstream owner lookup' }
 $binding = @'
 this->name = to_upper(this->name);
             // Slyne modification, 2026-12-30. Isolate the Windows WSL device host.
-            if (resolved && this->name == L"DLLHOST.EXE" && slyne_wsl_owner(id))
+            if (resolved && this->name == L"DLLHOST.EXE" && GetEnvironmentVariableW(L"SLYNE_WSL_HOST", nullptr, 0) && slyne_wsl_owner(id))
                 this->name = L"SLYNE:WSL";
 '@
 $content = 'extern "C" int slyne_wsl_owner(unsigned long);' + [Environment]::NewLine + $content.Replace($anchor,$binding)
 [IO.File]::WriteAllText($header,$content)
 
-# Report successful WSL TCP/443 redirections to a user-initiated probe only.
-$router = Join-Path $Work 'proxy\netlib\src\proxy\socks_local_router.h'
-$content = [IO.File]::ReadAllText($router).Replace("`r`n","`n")
-foreach ($redirect in 'tcp_redirect_', 'tcp_redirect_v6_') {
-    $anchor = "if ($redirect->process_client_to_server_packet(buffer, htons(proxy_lookup.port)))`n                {"
-    if (!$content.Contains($anchor)) { throw 'Unexpected upstream TCP redirect' }
-    $binding = @'
-// Slyne modification, 2026-12-30. Observe successful HTTPS redirection.
-                const bool wsl_https = (tcp_header->th_flags & (TH_SYN | TH_ACK)) == TH_SYN
-                    && ntohs(tcp_header->th_dport) == 443 && process->name == L"SLYNE:WSL";
-'@
-    $content = $content.Replace($anchor, "$binding`n                $anchor`n                    if (wsl_https) slyne_wsl_redirected();")
+# In the engine's documented interactive user mode, reuse the upstream
+# generation-checked process lookups without starting a kernel ETW session.
+$tracker = Join-Path $Work 'proxy\netlib\src\iphelper\process_tree_tracker.h'
+$content = [IO.File]::ReadAllText($tracker)
+function Set-TrackerSource([string]$Before, [string]$After) {
+    if ($script:content.Split([string[]]@($Before),[System.StringSplitOptions]::None).Count -ne 2) { throw "Unexpected process tracker: $Before" }
+    $script:content = $script:content.Replace($Before, $After)
 }
-[IO.File]::WriteAllText($router,'extern "C" void slyne_wsl_redirected();' + [Environment]::NewLine + $content)
+Set-TrackerSource 'bool started_{ false };' @'
+bool started_{ false };
+        // Slyne modification, 2026-12-30. On-demand lookups only in limited mode.
+        const bool on_demand_ = GetEnvironmentVariableW(L"SLYNE_LIVE_PARENTS", nullptr, 0) > 0;
+'@
+Set-TrackerSource 'if (!acquire_instance_guard())' @'
+if (on_demand_)
+            {
+                NETLIB_LOG(log_level::info, "Slyne live parent lookup enabled");
+                return true;
+            }
+            if (!acquire_instance_guard())
+'@
+Set-TrackerSource 'const bool live_session = running();' 'const bool live_session = on_demand_ || running();'
+Set-TrackerSource 'tree_.record_start(record, process_tree::clock::now());' @'
+if (on_demand_ && tree_.size() >= 4096)
+                    tree_.clear();
+                tree_.record_start(record, process_tree::clock::now());
+'@
+Set-TrackerSource 'if (memo_.size() >= memo_limit)' @'
+if (on_demand_ && memo_.size() >= 2048)
+                memo_.clear();
+            if (memo_.size() >= memo_limit)
+'@
+[IO.File]::WriteAllText($tracker,$content)
 
 $prevCL = $env:CL
 $prevLink = $env:LINK

@@ -7,10 +7,6 @@ use std::path::PathBuf;
 
 type Handle = *mut c_void;
 
-// Exists only while a user requests a WSL connection check. No addresses or
-// packet data cross this boundary, only the fact that a TCP/443 SYN was redirected.
-pub const PROBE_EVENT: &str = r"Local\Slyne.WslHttpsProbe.v1";
-
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;

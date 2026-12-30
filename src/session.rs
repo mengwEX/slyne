@@ -75,6 +75,16 @@ pub fn request_stop(root: &Path) -> Result<bool> {
     Ok(true)
 }
 
+pub fn proxy(root: &Path) -> Option<String> {
+    let active = read(root).ok()??;
+    let port = active["desktop_port"]
+        .as_u64()
+        .or_else(|| active["listeners"][0]["port"].as_u64())?;
+    (1024..=65535)
+        .contains(&port)
+        .then(|| format!("http://127.0.0.1:{port}"))
+}
+
 pub fn read(root: &Path) -> Result<Option<Value>> {
     match lock(root) {
         Ok(_) => Ok(None),

@@ -154,7 +154,7 @@ pub fn host(limited: bool) -> Result<()> {
     Ok(())
 }
 
-fn stage_filter(s: &Settings, plan: &Plan, dir: &Path) -> Result<PathBuf> {
+fn stage_filter(s: &Settings, plan: &Plan, dir: &Path, live_parents: bool) -> Result<PathBuf> {
     // The console engine reads app-config.json next to its executable.
     // Never replace an existing installation's service config or log policy.
     let exe = s
@@ -189,9 +189,9 @@ fn stage_filter(s: &Settings, plan: &Plan, dir: &Path) -> Result<PathBuf> {
         "socksify.dll",
         "Topshelf.dll",
     ] {
-        let input = if file == "socksify.dll" && wsl.is_some() {
+        let input = if file == "socksify.dll" && (wsl.is_some() || live_parents) {
             let module = std::env::current_exe()?.with_file_name("Slyne.WslFilter.dll");
-            ensure!(module.is_file(), "缺少 WSL 宿主过滤组件，请使用完整安装包");
+            ensure!(module.is_file(), "缺少应用过滤组件，请使用完整安装包");
             module
         } else {
             src.join(file)
@@ -227,7 +227,8 @@ fn filter_ready(dir: &Path, count: usize, tree_routes: usize) -> Result<bool> {
             marker.matches("includeChildren is set for ").count() == tree_routes,
             "过滤器未确认全部子进程规则"
         );
-        return Ok(marker.contains("Process tree tracking for includeChildren rules is running"));
+        return Ok(marker.contains("Slyne live parent lookup enabled")
+            || marker.contains("Process tree tracking for includeChildren rules is running"));
     }
     Ok(true)
 }
@@ -259,20 +260,34 @@ pub fn run(
             let _ = stop.send(());
         });
     }
-    let sockets: Vec<_> = plan
+    let mut sockets: Vec<_> = plan
         .0
         .iter()
         .map(|r| SocketAddrV4::new(Ipv4Addr::LOCALHOST, r.port))
         .collect();
+    if let Some(port) = report["desktop_port"]
+        .as_u64()
+        .and_then(|p| u16::try_from(p).ok())
+    {
+        let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        if !sockets.contains(&address) {
+            sockets.push(address);
+        }
+    }
     for addr in &sockets {
         let msg = || format!("本地端口 {} 已被占用，请调整起始端口", addr.port());
         drop(TcpListener::bind(addr).with_context(msg)?);
         drop(UdpSocket::bind(addr).with_context(msg)?);
     }
+    #[cfg(windows)]
+    let limited = unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } == 0;
+    #[cfg(not(windows))]
+    let limited = false;
+    let trees = plan.0.iter().filter(|r| r.include_children).count();
     let filter = if local || !plan.requires_filter() {
         None
     } else {
-        Some(stage_filter(s, plan, dir)?)
+        Some(stage_filter(s, plan, dir, limited && trees > 0)?)
     };
     #[cfg(windows)]
     let _capture_lock = if filter.is_some() {
@@ -295,7 +310,7 @@ pub fn run(
             return Ok(());
         }
     }
-    let tree_routes = plan.0.iter().filter(|r| r.include_children).count();
+    let tree_routes = trees;
     let mut redirector = if let Some(exe) = filter {
         let mut cmd = command(&std::env::current_exe()?);
         #[cfg(windows)]
@@ -309,8 +324,16 @@ pub fn run(
             .arg("filter-host")
             .stdin(Stdio::piped())
             .stderr(Stdio::inherit());
-        if tree_routes == 0 {
+        cmd.env_remove("SLYNE_LIVE_PARENTS")
+            .env_remove("SLYNE_WSL_HOST");
+        if plan.0.iter().any(|r| r.wsl_scope.is_some()) {
+            cmd.env("SLYNE_WSL_HOST", "1");
+        }
+        if limited {
             cmd.arg("--limited");
+            if tree_routes > 0 {
+                cmd.env("SLYNE_LIVE_PARENTS", "1");
+            }
         }
         let mut child = Worker::start(&mut cmd).context("无法启动 ProxiFyre，请检查便携版组件")?;
         child.child.stdin.as_mut().unwrap().write_all(b"start\n")?;
@@ -319,12 +342,10 @@ pub fn run(
         while !filter_ready(dir, count, tree_routes)? {
             mihomo.alive()?;
             child.alive().context(
-                "过滤器启动失败，请在运行设置检查 Windows Packet Filter 驱动和 ProxiFyre 组件",
+                "过滤器启动失败，请在设置中检查驱动和 ProxiFyre，权限不足时可选择「以管理员身份启动」。",
             )?;
             if start.elapsed() > Duration::from_secs(15) {
-                bail!(
-                    "过滤器未确认启动或进程树跟踪失败。请检查管理员权限、驱动和 ProxiFyre 2.11.0"
-                );
+                bail!("过滤器或子进程识别未就绪。请检查驱动和 ProxiFyre 组件，或尝试管理员模式。");
             }
             if signal.recv_timeout(Duration::from_millis(100)).is_ok() {
                 return Ok(());
@@ -366,7 +387,7 @@ pub fn run(
         mihomo.alive().context("Mihomo 意外退出，已停止接管")?;
         if let Some(filter) = redirector.as_mut() {
             filter.alive().context("过滤器意外退出，已停止本地代理")?;
-            if tree_routes > 0 && last_check.elapsed() >= Duration::from_secs(5) {
+            if !limited && tree_routes > 0 && last_check.elapsed() >= Duration::from_secs(5) {
                 last_check = Instant::now();
                 let marker = fs::read_to_string(dir.join("startup.log")).unwrap_or_default();
                 ensure!(

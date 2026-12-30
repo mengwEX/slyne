@@ -7,8 +7,9 @@ Copyright NT KERNEL(c) 2022-2026 and the respective contributors.
 
 Modified for Slyne on 2026-12-30 to identify the WSL device host before
 matching network owners. The change adds a Rust identity check to the
-upstream lookup and a session-local notification of WSL HTTPS redirection
-for on-demand connection checks. All other COM hosts keep their original identity.
+upstream lookup. Other COM hosts retain their original identity.
+The interactive limited mode uses ProxiFyre's synchronous parent lookup
+and bounded caches without starting a kernel process trace.
 
 The corresponding source archive is provided next to the Windows installers
 at https://github.com/mengwEX/slyne/releases under wsl-filter-source.zip.

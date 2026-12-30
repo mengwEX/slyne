@@ -5,23 +5,91 @@ use rune::{
 };
 use std::sync::OnceLock;
 
+use rune::{Cursor, Icon, icon};
+
+macro_rules! symbol {
+    ($id:ident,$path:literal) => {
+        static $id:Icon=Icon {name:stringify!($id),view:24.,body:concat!(
+            r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d=""#,
+            $path, r#""/>"#)};
+    };
+}
+symbol!(
+    GRID,
+    "M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z"
+);
+symbol!(
+    ROUTES,
+    "M5 3L9 7L5 11L1 7ZM19 13L23 17L19 21L15 17ZM9 7H16Q19 7 19 10V13M15 17H8Q5 17 5 14V11"
+);
+symbol!(
+    GLOBE,
+    "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM2 12H22M12 2C6 7 6 17 12 22C18 17 18 7 12 2Z"
+);
+symbol!(
+    SLIDERS,
+    "M3 6H6M12 6H21M3 18H12M18 18H21M12 6A3 3 0 1 1 6 6A3 3 0 1 1 12 6ZM18 18A3 3 0 1 1 12 18A3 3 0 1 1 18 18Z"
+);
+symbol!(POWER, "M12 2V12M6.2 5.5A9 9 0 1 0 17.8 5.5");
+symbol!(PLUS, "M12 5V19M5 12H19");
+symbol!(EDIT, "M4 16L16 4Q18 2 20 4Q22 6 20 8L8 20L3 21ZM14 6L18 10");
+symbol!(TERMINAL, "M5 7L10 12L5 17M12 17H20");
+
+fn divider() -> El {
+    el().w_full().h(1.).fill(edge())
+}
+
+fn switch(
+    key: String,
+    title: String,
+    checked: bool,
+    enabled: bool,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let mut track = row()
+        .key(key)
+        .label(title)
+        .role("button")
+        .size(39., 22.)
+        .radius(11.)
+        .focusable(enabled)
+        .focus_ring(2., 2., accent())
+        .disabled(!enabled)
+        .center_y()
+        .px(3.)
+        .fill(if checked {
+            accent()
+        } else {
+            Color::srgba(0xc8cdd9ff)
+        });
+    if checked {
+        track = track.justify_end();
+    }
+    track = track.child(el().size(16., 16.).radius(8.).fill(white()));
+    if enabled {
+        track.cursor(Cursor::Pointer).on_press(press)
+    } else {
+        track
+    }
+}
+
 fn ink() -> Color {
-    Color::srgba(0x191b31ff)
+    Color::srgba(0x191e32ff)
 }
 fn muted() -> Color {
-    Color::srgba(0x686d85ff)
+    Color::srgba(0x666f85ff)
 }
 fn accent() -> Color {
-    Color::srgba(0x5849e3ff)
+    Color::srgba(0x5045dcff)
 }
 fn pale() -> Color {
     Color::srgba(0xefedffff)
 }
 fn edge() -> Color {
-    Color::srgba(0xe4e6f0ff)
+    Color::srgba(0xe3e6eeff)
 }
 fn bg() -> Color {
-    Color::srgba(0xf6f7fcff)
+    Color::srgba(0xf5f6faff)
 }
 fn white() -> Color {
     Color::srgba(0xffffffff)
@@ -44,7 +112,7 @@ fn small(value: impl Into<String>) -> El {
     label(value, 12., false, muted())
 }
 fn heading(value: impl Into<String>) -> El {
-    label(value, 18., true, ink())
+    label(value, 16., true, ink())
 }
 // Give the text column the remaining width. Long paths and node names
 // must never change the width of the controls to their right.
@@ -54,8 +122,8 @@ fn fluid() -> El {
 fn card() -> El {
     col()
         .w_full()
-        .px(17.)
-        .py(17.)
+        .px(20.)
+        .py(19.)
         .gap(13.)
         .radius(14.)
         .fill(white())
@@ -70,10 +138,11 @@ fn button(
     press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     let value = value.into();
+    let adding = matches!(value.as_str(), "添加应用" | "添加代理商" | "新建规则集");
     let solid = enabled && primary;
-    let btn = row()
+    let mut btn = row()
         .key(key.into())
-        .h(34.)
+        .h(36.)
         .px(12.)
         .gap(6.)
         .center()
@@ -97,23 +166,74 @@ fn button(
         .role("button")
         .focusable(enabled)
         .focus_ring(2., 1., accent())
+        .disabled(!enabled);
+    if adding && solid {
+        btn = btn.child(icon(&PLUS, 16.).color(white()));
+    }
+    let btn = btn.child(
+        label(
+            value,
+            13.,
+            primary,
+            if !enabled {
+                muted()
+            } else if primary {
+                white()
+            } else {
+                ink()
+            },
+        )
+        .truncate(),
+    );
+    if enabled {
+        btn.cursor(Cursor::Pointer).on_press(press)
+    } else {
+        btn
+    }
+}
+
+symbol!(CHECK, "M4 12L9 17L20 6");
+fn choice(
+    key: impl Into<String>,
+    title: impl Into<String>,
+    selected: bool,
+    enabled: bool,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let title = title.into();
+    let mut item = row()
+        .key(key.into())
+        .label(title.clone())
+        .role("button")
+        .focusable(enabled)
         .disabled(!enabled)
+        .focus_ring(2., 1., accent())
+        .h(36.)
+        .px(11.)
+        .center_y()
+        .gap(6.)
+        .radius(8.)
+        .fill(if selected { pale() } else { white() })
+        .hover(if selected { pale() } else { bg() })
         .child(
             label(
-                value,
+                title,
                 13.,
-                true,
-                if !enabled {
-                    muted()
-                } else if primary {
-                    white()
-                } else {
-                    ink()
-                },
+                selected,
+                if selected { accent() } else { ink() },
             )
+            .w(0.)
+            .grow(1.)
             .truncate(),
         );
-    if enabled { btn.on_press(press) } else { btn }
+    if selected {
+        item = item.child(icon(&CHECK, 17.).color(accent()));
+    }
+    if enabled {
+        item.cursor(Cursor::Pointer).on_press(press)
+    } else {
+        item
+    }
 }
 
 fn field(
@@ -155,14 +275,14 @@ fn brand() -> El {
         .center_y()
         .gap(9.)
         .child(el().size(33., 33.).pixels(pixels))
-        .child(label("Slyne", 23., true, ink()))
+        .child(label("Slyne", 22., true, white()))
 }
 
 fn header(title: &str, subtitle: &str, action: Option<El>) -> El {
     let base = row().w_full().center_y().gap(12.).child(
         fluid()
-            .gap(4.)
-            .child(label(title, 24., true, ink()))
+            .gap(6.)
+            .child(label(title, 26., true, ink()))
             .child(small(subtitle).wrap_anywhere()),
     );
     if let Some(action) = action {
@@ -172,29 +292,137 @@ fn header(title: &str, subtitle: &str, action: Option<El>) -> El {
     }
 }
 
-pub fn view(s: &State, _: &mut Cx<State>) -> El {
+fn sidebar(s: &State) -> El {
     let active = s.app.is_some() && !s.busy;
-    let mut nav = row()
-        .w_full()
-        .h(66.)
-        .px(24.)
-        .gap(8.)
-        .center_y()
-        .fill(white())
-        .border(1., edge())
-        .child(brand())
-        .child(el().grow(1.));
-    for (page, id, caption) in [
-        (Page::Apps, "apps", "应用代理"),
-        (Page::Rules, "rules", "规则集"),
-        (Page::Sources, "sources", "代理商"),
-        (Page::Setup, "setup", "运行设置"),
+    let faint = Color::srgba(0xaab3cdff);
+    let dim = Color::srgba(0x343b53ff);
+    let mut nav = col()
+        .w(183.)
+        .h_full()
+        .px(14.)
+        .py(23.)
+        .gap(6.)
+        .fill(Color::srgba(0x171c2eff))
+        .child(row().px(9.).child(brand()))
+        .child(el().h(26.));
+    for (page, id, caption, mark) in [
+        (Page::Apps, "apps", "应用", &GRID),
+        (Page::Rules, "rules", "规则集", &ROUTES),
+        (Page::Sources, "sources", "代理商", &GLOBE),
+        (Page::Setup, "setup", "设置", &SLIDERS),
     ] {
-        nav = nav.child(button(id, caption, page == s.page, active, move |s, _| {
-            s.page(page)
-        }));
+        let selected = s.page == page;
+        let tint = if selected {
+            white()
+        } else {
+            Color::srgba(0xb9c1d7ff)
+        };
+        let mut item = row()
+            .key(id)
+            .label(caption)
+            .role("button")
+            .w_full()
+            .h(42.)
+            .px(13.)
+            .center_y()
+            .gap(12.)
+            .radius(9.)
+            .fill(if selected {
+                Color::srgba(0x363c60ff)
+            } else {
+                Color::srgba(0x00000000)
+            })
+            .hover(dim)
+            .focusable(active)
+            .disabled(!active)
+            .focus_ring(1., 1., faint)
+            .child(icon(mark, 18.).color(if selected {
+                Color::srgba(0xc3c1ffff)
+            } else {
+                tint
+            }))
+            .child(label(caption, 14., selected, tint));
+        if page == Page::Setup && s.update.is_some() {
+            item = item
+                .child(el().grow(1.))
+                .child(el().size(6., 6.).radius(3.).fill(Color::srgba(0xafa8ffff)));
+        }
+        if active {
+            item = item
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut State| s.page(page));
+        }
+        nav = nav.child(item);
     }
+    let (status, action) = if s.stopping {
+        ("正在停止", "请稍候")
+    } else if s.ready {
+        ("运行中", "停止代理")
+    } else if s.stop.is_some() {
+        ("正在连接", "取消启动")
+    } else {
+        ("未连接", "启动代理")
+    };
+    let enabled = active && !s.stopping && s.editing == Editing::None;
+    let mut power = row()
+        .key("power")
+        .role("button")
+        .label(action)
+        .disabled(!enabled)
+        .focusable(enabled)
+        .focus_ring(2., 1., faint)
+        .center()
+        .w_full()
+        .h(40.)
+        .gap(8.)
+        .radius(9.)
+        .fill(if !enabled || s.ready {
+            dim
+        } else {
+            Color::srgba(0x6056ecff)
+        })
+        .child(icon(&POWER, 17.).color(if enabled { white() } else { faint }))
+        .child(label(
+            action,
+            14.,
+            true,
+            if enabled { white() } else { faint },
+        ));
+    if enabled {
+        power = power
+            .cursor(Cursor::Pointer)
+            .hover(if s.ready {
+                Color::srgba(0x484e69ff)
+            } else {
+                Color::srgba(0x7168ffff)
+            })
+            .on_press(State::power);
+    }
+    let version = if STABLE {
+        format!("v{}", env!("CARGO_PKG_VERSION"))
+    } else {
+        "开发版".into()
+    };
+    nav.child(el().grow(1.))
+        .child(
+            row()
+                .center_y()
+                .gap(7.)
+                .px(5.)
+                .py(6.)
+                .child(el().size(7., 7.).radius(4.).fill(if s.ready {
+                    Color::srgba(0x94bdffff)
+                } else {
+                    faint
+                }))
+                .child(label(status, 12., false, faint))
+                .child(el().grow(1.))
+                .child(label(version, 11., false, faint)),
+        )
+        .child(power)
+}
 
+pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let panel = match s.editing {
         Editing::App => app_editor(s),
         Editing::Rule => rule_editor(s),
@@ -207,47 +435,38 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             Page::Setup => setup(s),
         },
     };
-    let badge = s.update.as_ref().map_or_else(
-        || {
-            if STABLE {
-                format!("v{}", env!("CARGO_PKG_VERSION"))
-            } else {
-                "开发版".into()
-            }
-        },
-        |u| format!("新版 {}", u.tag),
-    );
-    let state = if s.stopping {
-        "正在停止"
-    } else if s.ready && s.pending {
-        "有更改待应用 · 当前仍使用旧配置"
-    } else if s.ready {
-        "代理运行中"
-    } else if s.stop.is_some() {
-        "正在启动"
-    } else {
-        "代理未启动"
-    };
-    let footer = row()
-        .w_full()
-        .h(42.)
-        .px(24.)
-        .gap(9.)
-        .center_y()
-        .child(
-            el().size(7., 7.)
-                .radius(3.5)
-                .fill(if s.ready { accent() } else { muted() }),
-        )
-        .child(small(state))
-        .child(el().grow(1.))
-        .child(button("version", badge, false, active, |s, _| {
-            s.page(Page::Setup)
-        }));
-    let mut scene = col().w_full().h_full().fill(bg()).child(nav);
+    let mut scene = col()
+        .w(0.)
+        .min_w(0.)
+        .grow(1.)
+        .h_full()
+        .fill(bg())
+        .px(27.)
+        .py(25.)
+        .gap(14.);
+    if s.pending && s.ready && !s.stopping {
+        scene = scene.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(10.)
+                .fill(pale())
+                .px(16.)
+                .py(9.)
+                .radius(10.)
+                .child(fluid().child(label("设置已保存，重新连接后生效", 13., false, ink())))
+                .child(button(
+                    "apply",
+                    "应用更改",
+                    true,
+                    !s.busy && s.editing == Editing::None,
+                    |s, _| s.stop(true),
+                )),
+        );
+    }
     if !s.message.is_empty() {
         scene = scene.child(
-            row().w_full().px(24.).py(7.).child(
+            row().w_full().child(
                 row()
                     .w_full()
                     .fill(pale())
@@ -271,107 +490,68 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             ),
         );
     }
-    scene
-        .child(
-            col()
-                .key(format!("body-{:?}-{:?}", s.page, s.editing))
-                .w_full()
-                .grow(1.)
-                .shrink()
-                .min_h(0.)
-                .px(24.)
-                .py(14.)
-                .gap(13.)
-                .child(panel)
-                .scroll(ScrollSpec::default()),
-        )
-        .child(footer)
+    let scene = scene.child(
+        col()
+            .key(format!("body-{:?}-{:?}", s.page, s.editing))
+            .w_full()
+            .grow(1.)
+            .shrink()
+            .min_h(0.)
+            .child(panel)
+            .scroll(ScrollSpec::default()),
+    );
+    row()
+        .w_full()
+        .h_full()
+        .fill(bg())
+        .child(sidebar(s))
+        .child(scene)
 }
 
 fn apps(s: &State) -> El {
-    let start = if s.stopping {
-        "正在停止…"
-    } else if s.stop.is_some() {
-        if s.ready {
-            "停止代理"
-        } else {
-            "取消启动"
-        }
-    } else {
-        "启动代理"
-    };
     let count = s.profile.apps.iter().filter(|a| a.enabled).count();
-    let mode = if s.profile.local {
-        "轻量模式"
-    } else if count > 0 && !s.profile.requires_filter() {
-        "应用代理"
+    let detail = if s.profile.local {
+        format!("轻量模式  ·  {count} 个应用已启用")
     } else {
-        "按应用接管"
+        format!("共 {} 个应用，已启用 {count} 个", s.profile.apps.len())
     };
-    let mut top =
-        row()
-            .w_full()
-            .center_y()
-            .px(21.)
-            .py(21.)
-            .gap(12.)
-            .radius(14.)
-            .fill(pale())
-            .child(col().grow(1.).gap(5.).child(heading(mode)).child(small(
-                if s.ready && s.pending {
-                    "保存的更改尚未生效".to_string()
-                } else if s.ready {
-                    format!("{count} 个应用已启用")
-                } else {
-                    format!("{count} 个应用已启用，等待启动")
-                },
-            )))
-            .child(button(
-                "power",
-                start,
-                true,
-                !s.busy && !s.stopping,
-                State::power,
-            ));
-    if s.ready && s.pending {
-        top = top.child(button(
-            "apply",
-            "应用更改",
-            false,
-            !s.stopping && !s.busy,
-            |s, _| s.stop(true),
-        ));
-    }
-    top = top.child(button(
-        "sync",
-        "加载 CLI 更改",
-        false,
-        !s.busy,
-        |s, _| match s.sync_profile() {
-            Ok(true) => s.note("已加载配置变更。运行中的代理可点击「应用更改」。"),
-            Ok(false) => s.note("桌面已使用最新配置。"),
-            Err(error) => s.note(error.to_string()),
-        },
+    let panel = col().w_full().gap(22.).child(header(
+        "应用",
+        &detail,
+        Some(button("new-app", "添加应用", true, !s.busy, |s, _| {
+            s.select_app()
+        })),
     ));
-    let mut list = card().child(
-        row()
-            .w_full()
-            .center_y()
-            .child(heading("我的应用"))
-            .child(el().grow(1.))
-            .child(button("new-app", "添加应用", true, !s.busy, |s, _| {
-                s.select_app()
-            })),
-    );
     if s.profile.apps.is_empty() {
-        list = list.child(small(if s.profile.providers.is_empty() {
-            "先添加代理商，再选择要接管的应用。"
-        } else {
-            "选择应用后，可分别指定代理商、节点和规则集。"
-        }));
+        return panel.child(
+            card()
+                .center()
+                .py(54.)
+                .child(icon(&GRID, 32.).color(accent()))
+                .child(heading("选择要代理的应用"))
+                .child(small("只有选中的应用和指定的子进程会使用代理。")),
+        );
     }
+    let local = s.profile.local;
+    let mut list = col()
+        .w_full()
+        .fill(white())
+        .radius(13.)
+        .border(1., edge())
+        .child(
+            row()
+                .w_full()
+                .h(44.)
+                .px(19.)
+                .gap(14.)
+                .center_y()
+                .child(fluid().grow(1.1).child(small("应用与范围")))
+                .child(fluid().child(small("代理商与节点")))
+                .child(col().w(90.).child(small("策略")))
+                .child(row().w(if local { 164. } else { 85. }).child(small("启用"))),
+        );
     for (index, app) in s.profile.apps.iter().enumerate() {
-        let mode = app.rule_set.as_deref().unwrap_or("应用全局");
+        let mode = app.rule_set.as_deref().unwrap_or("全局");
         let node = app
             .node
             .as_deref()
@@ -383,117 +563,178 @@ fn apps(s: &State) -> El {
                     .default
                     .as_deref()
             })
-            .unwrap_or("默认");
+            .unwrap_or("默认节点");
         let port = s
             .ports
             .get(&app.target())
             .filter(|_| app.enabled && s.ready && !s.pending && !s.stopping)
             .copied();
-        let scope = if app.wsl_distribution.is_some() {
-            if s.profile.local {
-                "仅本地端口"
+        let scope = if local {
+            port.map(|p| format!("127.0.0.1:{p}"))
+                .unwrap_or_else(|| "本地端口".into())
+        } else if app.wsl_distribution.is_some() {
+            "整个虚拟机".into()
+        } else {
+            let base = if app.include_children {
+                "含子进程"
             } else {
-                "整个 WSL 虚拟机"
+                "仅应用本身"
+            };
+            if app.members.is_empty() {
+                base.to_owned()
+            } else {
+                format!("{} 个入口 · {base}", 1 + app.members.len())
             }
-        } else if app.include_children {
-            "含子进程"
-        } else {
-            "仅应用本身"
         };
-        let status = if s.pending {
-            "待应用".into()
-        } else if !app.enabled {
-            "已停用".into()
-        } else if let Some(port) = port {
-            format!("127.0.0.1:{port}")
+        let (paper, pen) = [
+            (0xeae9ffff, 0x5145cbff),
+            (0xe5efffff, 0x3458aeff),
+            (0xffebdfff, 0xa75425ff),
+            (0xeee8fbff, 0x7143b9ff),
+        ][app.label().bytes().fold(0usize, |i, n| i + n as usize) % 4];
+        let avatar = if app.wsl_distribution.is_some() {
+            row()
+                .size(35., 35.)
+                .radius(9.)
+                .center()
+                .fill(ink())
+                .child(icon(&TERMINAL, 23.).color(white()))
+        } else if let Some(Some(image)) = s.icons.get(&app.path) {
+            row()
+                .size(35., 35.)
+                .center()
+                .child(el().size(32., 32.).pixels(image))
         } else {
-            "未启动".into()
+            row()
+                .size(35., 35.)
+                .radius(9.)
+                .center()
+                .fill(Color::srgba(paper))
+                .child(label(
+                    app.label()
+                        .chars()
+                        .next()
+                        .unwrap_or('?')
+                        .to_uppercase()
+                        .to_string(),
+                    16.,
+                    true,
+                    Color::srgba(pen),
+                ))
         };
-        let mut title = row()
-            .w_full()
-            .center_y()
+        let text_color = if app.enabled { ink() } else { muted() };
+        let mut controls = row()
+            .w(if local { 164. } else { 85. })
             .gap(10.)
-            .child(label(app.label(), 15., true, ink()).truncate())
-            .child(small(scope).truncate());
-        if !app.members.is_empty() {
-            title = title.child(small(format!("{} 个入口", 1 + app.members.len())));
+            .center_y()
+            .child(switch(
+                format!("enable-{index}"),
+                format!(
+                    "{} {}",
+                    if app.enabled { "停用" } else { "启用" },
+                    app.label()
+                ),
+                app.enabled,
+                !s.busy,
+                move |s, _| {
+                    let mut profile = s.profile.clone();
+                    profile.apps[index].enabled = !profile.apps[index].enabled;
+                    let result = s.persist(profile);
+                    s.show_result(result);
+                },
+            ));
+        if local
+            && let Some(port) = port
+            && !windows::admin()
+            && app.wsl_distribution.is_none()
+            && let Ok(paths) = targets::resolve(&app.path)
+            && let Some(path) = paths.into_iter().find(|p| Path::new(p).is_file())
+        {
+            controls = controls.child(button(
+                format!("launch-{index}"),
+                "启动",
+                false,
+                !s.busy,
+                move |s, _| {
+                    let result = engine::launch(&path, port, &s.root);
+                    s.show_result(result);
+                },
+            ));
         }
-        let line =
+        let mut edit = row()
+            .key(format!("edit-{index}"))
+            .size(32., 32.)
+            .center()
+            .radius(8.)
+            .hover(pale())
+            .label(format!("编辑 {}", app.label()))
+            .role("button")
+            .disabled(s.busy)
+            .focusable(!s.busy)
+            .focus_ring(1., 1., accent())
+            .child(icon(&EDIT, 17.).color(muted()));
+        if !s.busy {
+            edit = edit
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut State| s.edit_app(index));
+        }
+        controls = controls.child(el().grow(1.)).child(edit);
+        list = list.child(divider()).child(
             row()
                 .key(format!("app-{index}"))
                 .center_y()
                 .w_full()
-                .gap(10.)
-                .px(14.)
-                .py(12.)
-                .fill(bg())
-                .radius(10.)
-                .child(el().w(3.).h(32.).radius(1.5).fill(if port.is_some() {
-                    accent()
-                } else {
-                    edge()
-                }))
-                .child(fluid().gap(5.).child(title).child(
-                    small(format!("{}   /   {}   /   {}", app.provider, node, mode)).truncate(),
-                ))
-                .child(small(status));
-        let mut line = line.child(button(
-            format!("enable-{index}"),
-            if app.enabled { "停用" } else { "启用" },
-            false,
-            !s.busy,
-            move |s, _| {
-                let mut profile = s.profile.clone();
-                profile.apps[index].enabled = !profile.apps[index].enabled;
-                let result = s.persist(profile);
-                s.show_result(result);
-            },
-        ));
-        if let Some(port) = port {
-            let wsl = app.wsl_distribution.is_some() && !s.profile.local;
-            line = line.child(button(
-                format!("probe-{index}"),
-                if wsl { "验证 WSL" } else { "验证节点" },
-                false,
-                !s.busy,
-                move |s, _| s.probe_connection(port, wsl),
-            ));
-            if s.profile.local
-                && !windows::admin()
-                && app.wsl_distribution.is_none()
-                && let Ok(paths) = targets::resolve(&app.path)
-                && let Some(path) = paths.into_iter().find(|p| Path::new(p).is_file())
-            {
-                line = line.child(button(
-                    format!("launch-{index}"),
-                    "启动应用",
-                    false,
-                    !s.busy,
-                    move |s, _| {
-                        let result = engine::launch(&path, port, &s.root);
-                        s.show_result(result);
-                    },
-                ));
-            }
-        }
-        list = list.child(line.child(button(
-            format!("edit-{index}"),
-            "编辑",
-            false,
-            !s.busy,
-            move |s, _| s.edit_app(index),
-        )));
+                .gap(14.)
+                .px(19.)
+                .h(78.)
+                .hover(Color::srgba(0xf9faffff))
+                .child(
+                    row()
+                        .w(0.)
+                        .min_w(0.)
+                        .grow(1.1)
+                        .center_y()
+                        .gap(11.)
+                        .child(avatar)
+                        .child(
+                            fluid()
+                                .gap(4.)
+                                .child(label(app.label(), 14., true, text_color).truncate())
+                                .child(small(scope).truncate()),
+                        ),
+                )
+                .child(
+                    fluid()
+                        .gap(4.)
+                        .child(label(&app.provider, 14., false, text_color).truncate())
+                        .child(small(node).truncate()),
+                )
+                .child(
+                    col().w(90.).child(
+                        row()
+                            .radius(6.)
+                            .px(8.)
+                            .py(5.)
+                            .fill(if app.rule_set.is_some() { pale() } else { bg() })
+                            .child(
+                                label(
+                                    mode,
+                                    12.,
+                                    false,
+                                    if app.rule_set.is_some() {
+                                        accent()
+                                    } else {
+                                        muted()
+                                    },
+                                )
+                                .truncate(),
+                            ),
+                    ),
+                )
+                .child(controls),
+        );
     }
-    col()
-        .w_full()
-        .gap(13.)
-        .child(header(
-            "应用代理",
-            "选择要接管的应用，其他应用沿用原有网络路径。",
-            None,
-        ))
-        .child(top)
-        .child(list)
+    panel.child(list)
 }
 
 fn app_picker(s: &State) -> El {
@@ -638,7 +879,7 @@ fn node_choices(s: &State, labels: &[String], default_for: Option<usize>) -> El 
         };
         let name = n.clone();
         list = list.child(
-            button(format!("node-{i}"), n, selected, !s.busy, move |s, _| {
+            choice(format!("node-{i}"), n, selected, !s.busy, move |s, _| {
                 if let Some(index) = default_for {
                     let mut next = s.profile.clone();
                     next.providers[index].default = Some(name.clone());
@@ -668,7 +909,7 @@ fn node_choices(s: &State, labels: &[String], default_for: Option<usize>) -> El 
             |s| &mut s.nodes_search,
         ))
         .child(
-            list.h((count as f32 * 39.).clamp(36., 195.))
+            list.h((count as f32 * 41.).clamp(36., 205.))
                 .min_h(0.)
                 .scroll(ScrollSpec::default()),
         )
@@ -680,7 +921,7 @@ fn app_editor(s: &State) -> El {
     for (i, p) in s.profile.providers.iter().enumerate() {
         let name = p.name.clone();
         providers = providers.child(
-            button(
+            choice(
                 format!("provider-{i}"),
                 &p.name,
                 app.provider == p.name,
@@ -711,7 +952,7 @@ fn app_editor(s: &State) -> El {
             nodes = nodes
                 .child(small(format!("当前 · {current}")).truncate())
                 .child(
-                    button(
+                    choice(
                         "node-default",
                         "跟随代理商默认节点",
                         app.node.is_none(),
@@ -724,7 +965,7 @@ fn app_editor(s: &State) -> El {
         }
     }
     let mut rules = col().w_full().gap(6.).child(
-        button(
+        choice(
             "global",
             "应用全局",
             app.rule_set.is_none(),
@@ -736,7 +977,7 @@ fn app_editor(s: &State) -> El {
     for (i, rule) in s.profile.sets.iter().enumerate() {
         let name = rule.name.clone();
         rules = rules.child(
-            button(
+            choice(
                 format!("policy-{i}"),
                 &rule.name,
                 app.rule_set.as_ref() == Some(&rule.name),
@@ -805,7 +1046,7 @@ fn app_editor(s: &State) -> El {
     if app.wsl_distribution.is_some() {
         targets = targets.child(heading("接管范围"))
             .child(small(if s.profile.local {
-                "轻量模式只提供本地端口。请在运行设置选择「按应用接管」以启用透明转发。"
+                "轻量模式只提供本地端口。在设置中选择「按应用接管」即可启用透明转发。"
             } else {
                 "保存后作用于同一虚拟机内所有发行版的新连接，包括独立终端和应用调用的工具。支持 Consomme 网络，无需更改 Linux 配置。"
             }).wrap_anywhere());
@@ -815,21 +1056,17 @@ fn app_editor(s: &State) -> El {
                 .w_full()
                 .center_y()
                 .gap(8.)
-                .child(heading("接管范围"))
-                .child(el().grow(1.))
-                .child(button(
-                    "children",
-                    if app.include_children {
-                        "已包含子进程和工具"
-                    } else {
-                        "仅应用本身"
-                    },
+                .child(label("包含子进程和工具", 14., false, ink()))
+                .child(switch(
+                    "children".into(),
+                    "包含子进程和工具".into(),
                     app.include_children,
                     !s.busy,
                     |s, _| {
                         s.draft_app.include_children = !s.draft_app.include_children;
                     },
                 ))
+                .child(el().grow(1.))
                 .child(button(
                     "targets",
                     if s.expanded {
@@ -892,17 +1129,10 @@ fn app_editor(s: &State) -> El {
         ))
         .child(targets)
         .child(sections)
-        .child(button(
-            "save-bottom",
-            "保存应用",
-            true,
-            !s.busy,
-            |s, _| s.save_app(),
-        ))
 }
 
 fn library(s: &State, providers: bool) -> El {
-    let mut list = col().w_full().gap(9.);
+    let mut list = col().w_full().gap(10.);
     let rows: Vec<_> = if providers {
         s.profile
             .providers
@@ -959,6 +1189,16 @@ fn library(s: &State, providers: bool) -> El {
                     .center_y()
                     .gap(12.)
                     .child(
+                        row()
+                            .size(42., 42.)
+                            .radius(12.)
+                            .fill(pale())
+                            .center()
+                            .child(
+                                icon(if providers { &GLOBE } else { &ROUTES }, 21.).color(accent()),
+                            ),
+                    )
+                    .child(
                         fluid()
                             .gap(5.)
                             .child(heading(name).truncate())
@@ -966,7 +1206,7 @@ fn library(s: &State, providers: bool) -> El {
                     )
                     .child(button(
                         format!("library-edit-{i}"),
-                        "编辑",
+                        "管理",
                         false,
                         !s.busy,
                         move |s, _| {
@@ -1292,7 +1532,10 @@ fn setup(s: &State) -> El {
                 |s, _| s.install_update(),
             ));
         }
-        update = update.child(small(&s.update_text)).child(actions);
+        if !s.update_text.is_empty() {
+            update = update.child(small(&s.update_text));
+        }
+        update = update.child(actions);
         if s.downloaded.is_some() {
             update = update.child(small(
                 "安装会退出 Slyne。若代理仍在运行，会先停止当前会话。",
@@ -1395,13 +1638,22 @@ fn setup(s: &State) -> El {
             },
         ));
     }
+    if !s.profile.local && !windows::admin() && s.stop.is_none() {
+        modes = modes.child(button(
+            "admin-start",
+            "以管理员身份启动",
+            false,
+            !s.busy && !s.stopping,
+            |s, _| s.start_admin(),
+        ));
+    }
     let access = card()
         .child(heading("接入方式"))
         .child(modes)
         .child(small(if s.profile.local {
             "应用通过分配的本地端口主动连接，不需要驱动。"
         } else {
-            "接管 Windows 应用时会请求管理员授权。"
+            "默认使用当前权限。需要代理高权限应用或跟踪已退出的父进程时，可选择管理员启动。"
         }))
         .child(
             row()
@@ -1439,12 +1691,8 @@ fn setup(s: &State) -> El {
     col()
         .w_full()
         .gap(13.)
-        .child(header(
-            "运行设置",
-            "管理运行组件、接入方式与软件更新。",
-            None,
-        ))
+        .child(header("设置", "管理运行组件、接入方式与软件更新。", None))
+        .child(access)
         .child(update)
         .child(engines)
-        .child(access)
 }

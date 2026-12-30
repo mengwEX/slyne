@@ -76,8 +76,12 @@ fn client() -> Result<Client> {
                 attempt.error("GitHub 下载地址异常")
             }
         }));
-    if let Some(proxy) = windows::internet_proxy().and_then(|uri| reqwest::Proxy::https(uri).ok()) {
-        builder = builder.proxy(proxy);
+    let proxy = Profile::root(crate::CHANNEL)
+        .ok()
+        .and_then(|root| crate::session::proxy(&root))
+        .or_else(windows::internet_proxy);
+    if let Some(uri) = proxy {
+        builder = builder.no_proxy().proxy(reqwest::Proxy::https(uri)?);
     }
     Ok(builder.build()?)
 }
@@ -241,11 +245,21 @@ fn version(value: &str) -> Option<[u16; 3]> {
 }
 
 pub fn latest() -> Result<Option<Update>> {
-    let mut reply = client()?
+    let client = client()?;
+    let reply = client
         .get(format!("{REPO}/releases/latest"))
+        .timeout(Duration::from_secs(9))
         .header("Accept", "application/vnd.github+json")
-        .send()?
-        .error_for_status()?;
+        .send()
+        .and_then(|r| r.error_for_status());
+    let mut reply = match reply {
+        Ok(reply) => reply,
+        Err(_) => client
+            .get("https://github.com/mengwEX/slyne/releases/latest/download/slyne-update.json")
+            .timeout(Duration::from_secs(12))
+            .send()?
+            .error_for_status()?,
+    };
     let mut body = Vec::new();
     (&mut reply).take(2 * 1024 * 1024).read_to_end(&mut body)?;
     let release: Release = serde_json::from_slice(&body)?;

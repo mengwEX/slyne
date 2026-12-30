@@ -3,7 +3,7 @@ use crate::{
     profile::{AppRule, Profile, Provider, RuleSet},
     session, wsl,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use std::{
@@ -115,18 +115,10 @@ enum Action {
     },
     /// Request a graceful stop of this desktop-profile session.
     Stop,
-    /// Verify HTTPS to OpenAI's public API through a specific active local Slyne port.
-    Probe {
-        /// Specify the port directly. Otherwise a single live listener is required.
-        #[arg(long)]
-        port: Option<u16>,
-    },
     /// List WSL distributions without starting them.
     WslList,
     /// Show the WSL networking mode and whether the Windows device host is identifiable.
     WslInfo,
-    /// Check WSL TCP capture and unauthenticated HTTPS from the default distribution.
-    WslProbe,
     /// Run a single command using proxy variables without editing the guest configuration.
     WslExec {
         distribution: String,
@@ -168,7 +160,7 @@ pub fn execute(args: Desktop) -> Result<()> {
         Action::Stop => return emit(json!({"stop_requested":session::request_stop(&root)?})),
         Action::WslList => return emit(json!({"distributions":wsl::distros()?})),
         Action::Discover => return emit(json!({"apps":crate::inventory::discover()?})),
-        Action::WslInfo | Action::WslProbe => {
+        Action::WslInfo => {
             let mode = wsl::host_mode("*")?;
             let host = crate::inventory::wsl_hosts()?;
             let installed = std::env::current_exe()?
@@ -180,28 +172,10 @@ pub fn execute(args: Desktop) -> Result<()> {
                     .as_array()
                     .is_some_and(|list| list.iter().any(|r| r["wsl_host"] == true))
             });
-            if matches!(args.action, Action::WslProbe) {
-                ensure!(
-                    active,
-                    "尚未启动 WSL 宿主接管，请在应用列表启用 WSL 并启动代理"
-                );
-                let (status, elapsed) = crate::probe::wsl_https()?;
-                return emit(
-                    json!({"networking_mode":mode,"wsl_tcp_443_redirect_observed":true,
-                    "target":"api.openai.com","http_status":status,"elapsed_ms":elapsed,"login_checked":false}),
-                );
-            }
             return emit(json!({"networking_mode":mode,"host_pids":host,
                 "filter_installed":installed,"host_routing_active":active,
                 "host_capture_supported":matches!(mode.as_str(),"consomme"|"virtioproxy") && !host.is_empty(),
                 "scope":"vm","guest_configuration_modified":false}));
-        }
-        Action::Probe { port } => {
-            let port = port.map_or_else(|| live_port(&root), Ok)?;
-            let (status, elapsed) = crate::probe::openai(port)?;
-            return emit(
-                json!({"port":port,"target":"api.openai.com","http_status":status,"elapsed_ms":elapsed,"login_checked":false}),
-            );
         }
         Action::WslExec {
             distribution,
@@ -244,10 +218,6 @@ pub fn execute(args: Desktop) -> Result<()> {
         Action::Run { local, stdio } => {
             let (settings, plan) = config(&before)?;
             let local = local || !before.requires_filter();
-            ensure!(
-                local || unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } != 0,
-                "Windows 按应用接管需要管理员终端，或从桌面启动并确认授权"
-            );
             return crate::run_config(&settings, &plan, local, false, false, stdio, Some(&root));
         }
         Action::SetRuntime {
@@ -438,7 +408,8 @@ pub fn execute(args: Desktop) -> Result<()> {
                 io::stdin().lock().take(8193).read_to_string(&mut input)?;
                 ensure!(input.len() <= 8192, "订阅链接过长");
                 let link = input.trim();
-                let nodes = crate::nodes::from_link(link, via.as_deref())?;
+                let proxy = via.or_else(|| session::proxy(&root));
+                let nodes = crate::nodes::from_link(link, proxy.as_deref())?;
                 provider.secret = crate::vault::seal_text(link)?;
                 nodes
             };
@@ -572,21 +543,6 @@ fn shell_port(root: &Path, distro: &str) -> Result<Option<u16>> {
         }
     }
     Ok(fallback)
-}
-
-fn live_port(root: &Path) -> Result<u16> {
-    let status = session::read(root)?.context("该配置尚无运行中的代理，请先启动")?;
-    let ports: Vec<_> = status["listeners"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| r["port"].as_u64().and_then(|n| u16::try_from(n).ok()))
-        .collect();
-    match ports.as_slice() {
-        [port] => Ok(*port),
-        [] => bail!("当前会话没有此目标的代理入口，请保存配置并重新启动代理"),
-        _ => bail!("当前有多个代理入口，请使用 --port 指定要检查的端口"),
-    }
 }
 
 fn emit(mut data: Value) -> Result<()> {

@@ -4,13 +4,12 @@ mod download;
 mod engine;
 #[path = "../../src/inventory.rs"]
 mod inventory;
-#[path = "../../src/probe.rs"]
-mod probe;
 #[path = "../../src/profile.rs"]
 mod profile;
 #[path = "../../src/session.rs"]
 #[allow(dead_code)]
 mod session;
+mod stories;
 #[path = "../../src/targets.rs"]
 mod targets;
 mod ui;
@@ -35,7 +34,7 @@ use rune::{
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    process::ChildStdin,
+    sync::mpsc,
     thread,
     time::Duration,
 };
@@ -92,8 +91,11 @@ struct State {
     stopping: bool,
     pending: bool,
     resume: bool,
-    stop: Option<ChildStdin>,
+    stop: Option<mpsc::Sender<()>>,
+    sync_waiting: bool,
+    retry_update: bool,
     ports: HashMap<String, u16>,
+    icons: HashMap<String, Option<rune::Pixels>>,
     app: Option<AppHandle<Self>>,
     checking_update: bool,
     update: Option<download::Update>,
@@ -135,7 +137,10 @@ impl Default for State {
             pending: false,
             resume: false,
             stop: None,
+            sync_waiting: false,
+            retry_update: false,
             ports: HashMap::new(),
+            icons: HashMap::new(),
             app: None,
             checking_update: false,
             update: None,
@@ -160,9 +165,47 @@ impl State {
         self.editing = Editing::None;
         self.url = SecretInput::new("");
         self.message.clear();
+        self.flush_external();
         if page == Page::Setup {
             self.missing = download::missing(&self.profile);
         }
+    }
+
+    fn load_icons(&mut self) {
+        let Some(handle) = self.app.clone() else {
+            return;
+        };
+        self.icons
+            .retain(|p, _| self.profile.apps.iter().any(|a| &a.path == p));
+        let paths: Vec<_> = self
+            .profile
+            .apps
+            .iter()
+            .map(|a| a.path.clone())
+            .filter(|p| !p.is_empty() && !self.icons.contains_key(p))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        for path in &paths {
+            self.icons.insert(path.clone(), None);
+        }
+        thread::spawn(move || {
+            let result: Vec<_> = paths
+                .into_iter()
+                .map(|p| {
+                    let icon = windows::app_icon(&p);
+                    (p, icon)
+                })
+                .collect();
+            handle.update(move |s, _| {
+                for (path, icon) in result {
+                    if let Some(slot) = s.icons.get_mut(&path) {
+                        *slot = icon;
+                    }
+                }
+            });
+        });
     }
 
     fn persist(&mut self, next: Profile) -> Result<()> {
@@ -170,10 +213,12 @@ impl State {
             return Ok(());
         }
         if let Err(error) = next.save_checked(&self.root, &self.profile) {
-            let _ = self.sync_profile();
+            self.sync_waiting = true;
+            self.flush_external();
             return Err(error);
         }
         self.profile = next;
+        self.load_icons();
         if self.stop.is_some() {
             self.pending = true;
             if !self.profile.apps.iter().any(|a| a.enabled) {
@@ -183,16 +228,30 @@ impl State {
         Ok(())
     }
 
+    fn flush_external(&mut self) {
+        if !self.sync_waiting || self.busy || self.editing != Editing::None {
+            return;
+        }
+        self.sync_waiting = false;
+        if let Err(err) = self.sync_profile() {
+            self.note(err.to_string());
+        }
+    }
+
     fn sync_profile(&mut self) -> Result<bool> {
         let (saved, _) = Profile::load_with_changes(&self.root)?;
         if saved == self.profile {
             return Ok(false);
         }
         self.profile = saved;
+        self.load_icons();
         self.base_port = TextEdit::new(&self.profile.port.to_string());
         self.editing = Editing::None;
         self.missing = download::missing(&self.profile);
         self.pending = self.stop.is_some();
+        if self.pending && !self.profile.apps.iter().any(|a| a.enabled) {
+            self.stop(false);
+        }
         Ok(true)
     }
 
@@ -225,6 +284,7 @@ impl State {
                 if let Err(err) = result.and_then(|value| finish(state, value, tx)) {
                     state.note(err.to_string());
                 }
+                state.flush_external();
                 if state.page == Page::Setup {
                     state.missing = download::missing(&state.profile);
                 }
@@ -232,11 +292,11 @@ impl State {
         });
     }
 
-    fn start(&mut self, tx: &mut Tx) -> Result<()> {
+    fn start(&mut self, _tx: &mut Tx) -> Result<()> {
         if self.root.as_os_str().is_empty() || self.busy || self.stopping || self.stop.is_some() {
             return Ok(());
         }
-        self.sync_profile()?;
+        self.flush_external();
         ensure!(
             self.profile.apps.iter().any(|a| a.enabled),
             "请先添加并启用一个应用。"
@@ -251,29 +311,57 @@ impl State {
             });
             return Ok(());
         }
-        if self.profile.requires_filter() && !windows::admin() {
-            windows::shell(
-                std::env::current_exe()?,
-                &format!("--start-as-admin {}", windows::user_sid()?),
-                true,
-                false,
-            )
-            .context("按应用接管需要当前账户的管理员授权")?;
-            tx.quit();
-            return Ok(());
-        }
         let handle = self.app.clone().context("界面正在初始化")?;
-        self.stop = Some(engine::start(&self.profile, move |event| {
-            handle.update(move |s, tx| s.engine_event(event, tx));
-        })?);
-        self.note("正在启动代理…");
+        let profile = self.profile.clone();
+        let (control, closed) = mpsc::channel();
+        self.stop = Some(control);
+        self.message.clear();
+        thread::spawn(move || {
+            let target = handle.clone();
+            match engine::start(&profile, move |event| {
+                target.update(move |s, tx| s.engine_event(event, tx));
+            }) {
+                Ok(input) => {
+                    let _ = closed.recv();
+                    drop(input);
+                }
+                Err(error) => {
+                    handle.update(move |s, tx| s.engine_event(Event::Ended(Err(error)), tx))
+                }
+            }
+        });
         Ok(())
+    }
+
+    fn start_admin(&mut self) {
+        if self.stop.is_some() || self.stopping || self.busy {
+            return;
+        }
+        self.job(
+            "等待 Windows 授权…",
+            || {
+                windows::shell(
+                    std::env::current_exe()?,
+                    &format!("--start-as-admin {}", windows::user_sid()?),
+                    true,
+                    false,
+                )?;
+                Ok(())
+            },
+            |_, _, tx| {
+                tx.quit();
+                Ok(())
+            },
+        );
     }
 
     fn engine_event(&mut self, event: Event, tx: &mut Tx) {
         match event {
             Event::Ready(r) if !self.stopping => {
                 self.ready = true;
+                if self.retry_update && !self.root.join("manual-updates").exists() {
+                    self.check_update();
+                }
                 self.ports = r
                     .listeners
                     .into_iter()
@@ -324,7 +412,7 @@ impl State {
             self.resume = resume;
             self.stopping = true;
             drop(self.stop.take());
-            self.note("正在停止代理…");
+            self.message.clear();
         }
     }
 
@@ -567,21 +655,6 @@ impl State {
             self.editing = Editing::None;
         }
         self.show_result(result);
-    }
-
-    fn probe_connection(&mut self, port: u16, wsl: bool) {
-        if wsl {
-            self.job("正在从 WSL 连接 OpenAI API…", probe::wsl_https, |s, (http, ms), _| {
-                s.note(format!("检查期间捕获到 WSL 的 TCP 443 转发。API 返回 HTTP {http}，{ms} ms。仅验证网络，未登录。"));
-                Ok(())
-            });
-            return;
-        }
-        self.job("正在通过 Slyne 的端口连接 OpenAI API…",
-            move || probe::openai(port), move |s, (http, ms), _| {
-                s.note(format!("端口 {port} 收到 OpenAI API 响应（HTTP {http}，{ms} ms）。仅验证节点连接，未登录。"));
-                Ok(())
-            });
     }
 
     fn edit_rule(&mut self, index: Option<usize>) {
@@ -831,6 +904,7 @@ impl State {
             return;
         };
         self.checking_update = true;
+        let using_proxy = self.ready;
         self.update_text = "正在检查 GitHub 正式版…".into();
         let root = self.root.clone();
         thread::spawn(move || {
@@ -849,10 +923,17 @@ impl State {
                             Some(u) => format!("发现新版 {}", u.tag),
                             None => "已是最新正式版。".into(),
                         };
+                        s.retry_update = false;
                         s.update = available;
                         s.downloaded = cached;
                     }
-                    Err(_) => s.update_text = "无法连接 GitHub 正式版，请稍后重试。".into(),
+                    Err(_) => {
+                        s.update_text = "无法连接 GitHub，请稍后重试。".into();
+                        s.retry_update = !using_proxy;
+                        if s.ready && !using_proxy && !s.root.join("manual-updates").exists() {
+                            s.check_update();
+                        }
+                    }
                 }
             });
         });
@@ -961,8 +1042,8 @@ fn launch() -> Result<()> {
     let (profile, changes) = Profile::load_with_changes(&root)?;
     rune::set_app_icon_resource(1);
     let app = App::new(AppSpec {
-        min_size: Some((840.0, 560.0)),
-        ..AppSpec::new(CHANNEL, (1040.0, 720.0), State::default, ui::view)
+        min_size: Some((940.0, 590.0)),
+        ..AppSpec::new(CHANNEL, (1080.0, 720.0), State::default, ui::view)
     })
     .on_close_request(|s, tx| {
         s.url = SecretInput::new("");
@@ -1026,6 +1107,8 @@ fn launch() -> Result<()> {
             return;
         }
         let app = handle.clone();
+        let watch_root = root.clone();
+        let watch = handle.clone();
         handle.update(move |s, tx| {
             s.profile = profile;
             s.root = root;
@@ -1035,6 +1118,7 @@ fn launch() -> Result<()> {
             s.base_port = TextEdit::new(&s.profile.port.to_string());
             s.missing = download::missing(&s.profile);
             s.app = Some(app);
+            s.load_icons();
             s.tray = shown;
             if STABLE && !s.root.join("manual-updates").exists() {
                 s.check_update();
@@ -1042,6 +1126,14 @@ fn launch() -> Result<()> {
             if elevated_start {
                 s.power(tx);
             }
+        });
+        thread::spawn(move || {
+            let _ = windows::watch_profile(&watch_root, || {
+                watch.update(|s, _| {
+                    s.sync_waiting = true;
+                    s.flush_external();
+                })
+            });
         });
         if STABLE {
             loop {
@@ -1070,8 +1162,28 @@ fn launch() -> Result<()> {
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("--fixture") => {
+            if let Err(error) = stories::present() {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some("--version") => {
             println!("Slyne Desktop {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        Some("--check-update") if STABLE => {
+            match download::latest() {
+                Ok(next) => println!(
+                    "{}",
+                    serde_json::json!({"current":env!("CARGO_PKG_VERSION"),"available":next.map(|u|u.tag)})
+                ),
+                Err(err) => {
+                    eprintln!("{err:#}");
+                    std::process::exit(1);
+                }
+            }
             return;
         }
         Some("--status") => {

@@ -6,8 +6,6 @@ mod import;
 mod inventory;
 mod nodes;
 #[cfg(windows)]
-mod probe;
-#[cfg(windows)]
 mod profile;
 mod runtime;
 #[cfg(windows)]
@@ -244,7 +242,8 @@ fn run_config(
         check || local || cfg!(windows),
         "自动接管仅支持 Windows，请使用 --local"
     );
-    let (yaml, len, skipped) = plan.mihomo(s, local)?;
+    let desktop_port = session.map(|_| plan.desktop_port()).transpose()?;
+    let (yaml, len, skipped) = plan.mihomo(s, local, desktop_port)?;
     let ports: Vec<_> = plan.0.iter().map(|r| r.port).collect();
     let count: usize = plan.0.iter().map(|r| r.apps.len()).sum();
     let dir = tempfile::Builder::new().prefix("slyne-").tempdir()?;
@@ -264,7 +263,7 @@ fn run_config(
         status.success(),
         "Mihomo 拒绝此配置，请检查内核版本和所选节点协议"
     );
-    let report = json!({"schema":2,"ok":true,"nodes":len,"skipped":skipped,"apps":count,
+    let report = json!({"schema":2,"ok":true,"desktop_port":desktop_port,"nodes":len,"skipped":skipped,"apps":count,
         "mode":if local{"local"}else{"apps"},"ports":ports,"listeners":plan.0.iter().map(|r|json!({"port":r.port,"apps":r.apps,"saved_targets":r.saved_targets,
             "include_children":r.include_children,"wsl_host":!local && r.wsl_scope.is_some()})).collect::<Vec<_>>()});
     if check {

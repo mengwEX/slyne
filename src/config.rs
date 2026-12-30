@@ -378,7 +378,28 @@ impl Plan {
             "dns":{"mode":"Direct"}})
     }
 
-    pub fn mihomo(&self, s: &Settings, local: bool) -> Result<(String, usize, usize)> {
+    // Reuse an existing global route. A domain policy may send GitHub or the
+    // subscription host direct, so use a separate loopback listener in that case.
+    pub fn desktop_port(&self) -> Result<u16> {
+        if let Some(r) = self
+            .0
+            .iter()
+            .find(|r| r.rules.first().is_some_and(|v| v == "MATCH,SLYNE"))
+        {
+            return Ok(r.port);
+        }
+        self.0
+            .last()
+            .and_then(|r| r.port.checked_add(1))
+            .context("请降低起始端口，给 Slyne 保留一个本地端口")
+    }
+
+    pub fn mihomo(
+        &self,
+        s: &Settings,
+        local: bool,
+        desktop: Option<u16>,
+    ) -> Result<(String, usize, usize)> {
         let mut catalogs = BTreeMap::new();
         let mut selected = BTreeMap::new();
         let mut targets = Vec::new();
@@ -428,7 +449,9 @@ impl Plan {
                     !self
                         .0
                         .iter()
-                        .any(|r| Some(u64::from(r.port)) == node["port"].as_u64()),
+                        .any(|r| Some(u64::from(r.port)) == node["port"].as_u64())
+                        && !desktop
+                            .is_some_and(|port| Some(u64::from(port)) == node["port"].as_u64()),
                     "上游节点与本地监听端口冲突"
                 );
             }
@@ -437,6 +460,12 @@ impl Plan {
         let count = selected.len();
         let mut sub = BTreeMap::new();
         let mut listeners = vec![];
+        if let Some(port) = desktop.filter(|p| !self.0.iter().any(|r| r.port == *p)) {
+            listeners.push(serde_json::json!({
+                "type":"http", "listen":"127.0.0.1", "port":port, "name":"desktop", "rule":"desktop"
+            }));
+            sub.insert("desktop".to_string(), vec![format!("MATCH,{}", targets[0])]);
+        }
         let mut sniff = false;
         for (r, target) in self.0.iter().zip(targets) {
             let name = format!("app-{}", r.port);
