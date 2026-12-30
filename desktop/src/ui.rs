@@ -46,6 +46,11 @@ fn small(value: impl Into<String>) -> El {
 fn heading(value: impl Into<String>) -> El {
     label(value, 18., true, ink())
 }
+// Give the text column the remaining width. Long paths and node names
+// must never change the width of the controls to their right.
+fn fluid() -> El {
+    col().w(0.).min_w(0.).grow(1.)
+}
 fn card() -> El {
     col()
         .w_full()
@@ -65,6 +70,7 @@ fn button(
     press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     let value = value.into();
+    let solid = enabled && primary;
     let btn = row()
         .key(key.into())
         .h(34.)
@@ -72,9 +78,17 @@ fn button(
         .gap(6.)
         .center()
         .radius(8.)
-        .border(1., if primary { accent() } else { edge() })
-        .fill(if primary { accent() } else { white() })
-        .hover(if primary {
+        .border(1., if solid { accent() } else { edge() })
+        .fill(if solid {
+            accent()
+        } else if enabled {
+            white()
+        } else {
+            bg()
+        })
+        .hover(if !enabled {
+            bg()
+        } else if primary {
             Color::srgba(0x493bc8ff)
         } else {
             pale()
@@ -84,18 +98,21 @@ fn button(
         .focusable(enabled)
         .focus_ring(2., 1., accent())
         .disabled(!enabled)
-        .child(label(
-            value,
-            13.,
-            true,
-            if !enabled {
-                muted()
-            } else if primary {
-                white()
-            } else {
-                ink()
-            },
-        ));
+        .child(
+            label(
+                value,
+                13.,
+                true,
+                if !enabled {
+                    muted()
+                } else if primary {
+                    white()
+                } else {
+                    ink()
+                },
+            )
+            .truncate(),
+        );
     if enabled { btn.on_press(press) } else { btn }
 }
 
@@ -143,11 +160,10 @@ fn brand() -> El {
 
 fn header(title: &str, subtitle: &str, action: Option<El>) -> El {
     let base = row().w_full().center_y().gap(12.).child(
-        col()
-            .grow(1.)
+        fluid()
             .gap(4.)
             .child(label(title, 24., true, ink()))
-            .child(small(subtitle)),
+            .child(small(subtitle).wrap_anywhere()),
     );
     if let Some(action) = action {
         base.child(action)
@@ -203,6 +219,8 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     );
     let state = if s.stopping {
         "正在停止"
+    } else if s.ready && s.pending {
+        "有更改待应用 · 当前仍使用旧配置"
     } else if s.ready {
         "代理运行中"
     } else if s.stop.is_some() {
@@ -236,15 +254,30 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                     .radius(9.)
                     .px(12.)
                     .py(9.)
-                    .child(label(&s.message, 13., false, ink())),
+                    .gap(10.)
+                    .center_y()
+                    .child(
+                        label(&s.message, 13., false, ink())
+                            .w(0.)
+                            .grow(1.)
+                            .wrap_anywhere()
+                            .max_lines(4),
+                    )
+                    .child(if s.busy {
+                        el()
+                    } else {
+                        button("dismiss", "关闭", false, true, |s, _| s.message.clear())
+                    }),
             ),
         );
     }
     scene
         .child(
             col()
+                .key(format!("body-{:?}-{:?}", s.page, s.editing))
                 .w_full()
                 .grow(1.)
+                .shrink()
                 .min_h(0.)
                 .px(24.)
                 .py(14.)
@@ -271,38 +304,41 @@ fn apps(s: &State) -> El {
     let mode = if s.profile.local {
         "轻量模式"
     } else if count > 0 && !s.profile.requires_filter() {
-        "WSL 命令代理"
+        "应用代理"
     } else {
         "按应用接管"
     };
-    let mut top = row()
-        .w_full()
-        .center_y()
-        .px(21.)
-        .py(21.)
-        .gap(12.)
-        .radius(14.)
-        .fill(pale())
-        .child(
-            col()
-                .grow(1.)
-                .gap(5.)
-                .child(heading(mode))
-                .child(small(format!("{count} 个已启用的应用"))),
-        )
-        .child(button(
-            "power",
-            start,
-            true,
-            !s.busy && !s.stopping,
-            State::power,
-        ));
+    let mut top =
+        row()
+            .w_full()
+            .center_y()
+            .px(21.)
+            .py(21.)
+            .gap(12.)
+            .radius(14.)
+            .fill(pale())
+            .child(col().grow(1.).gap(5.).child(heading(mode)).child(small(
+                if s.ready && s.pending {
+                    "保存的更改尚未生效".to_string()
+                } else if s.ready {
+                    format!("{count} 个应用已启用")
+                } else {
+                    format!("{count} 个应用已启用，等待启动")
+                },
+            )))
+            .child(button(
+                "power",
+                start,
+                true,
+                !s.busy && !s.stopping,
+                State::power,
+            ));
     if s.ready && s.pending {
         top = top.child(button(
             "apply",
             "应用更改",
             false,
-            !s.stopping,
+            !s.stopping && !s.busy,
             |s, _| s.stop(true),
         ));
     }
@@ -321,7 +357,7 @@ fn apps(s: &State) -> El {
         row()
             .w_full()
             .center_y()
-            .child(heading("应用组"))
+            .child(heading("我的应用"))
             .child(el().grow(1.))
             .child(button("new-app", "添加应用", true, !s.busy, |s, _| {
                 s.select_app()
@@ -348,43 +384,63 @@ fn apps(s: &State) -> El {
                     .as_deref()
             })
             .unwrap_or("默认");
-        let target = if app.wsl_distribution.is_some() {
-            "WSL 命令代理".to_owned()
+        let port = s
+            .ports
+            .get(&app.target())
+            .filter(|_| app.enabled && s.ready && !s.pending && !s.stopping)
+            .copied();
+        let scope = if let Some(distro) = &app.wsl_distribution {
+            s.shell_info
+                .get(distro)
+                .map(|state| state.as_deref().unwrap_or("未启用自动接入"))
+                .unwrap_or("发行版默认 · 首次使用需接入")
+        } else if !app.wsl_children.is_empty() {
+            "含子进程和 WSL 工具"
+        } else if app.include_children {
+            "含子进程"
         } else {
-            format!(
-                "{} 个 EXE{}",
-                1 + app.members.len(),
-                if app.include_children {
-                    " + 子进程"
-                } else {
-                    ""
-                }
-            )
+            "仅应用本身"
         };
-        let detail = format!("{} / {} / {} / {}", app.provider, node, mode, target);
-        let line = row()
-            .key(format!("app-{index}"))
-            .center_y()
+        let status = if s.pending {
+            "待应用".into()
+        } else if !app.enabled {
+            "已停用".into()
+        } else if let Some(port) = port {
+            format!("127.0.0.1:{port}")
+        } else {
+            "未启动".into()
+        };
+        let mut title = row()
             .w_full()
-            .gap(8.)
-            .px(12.)
-            .py(9.)
-            .fill(bg())
-            .radius(8.)
-            .child(
-                col()
-                    .grow(1.)
-                    .gap(4.)
-                    .child(label(app.label(), 14., true, ink()))
-                    .child(small(detail)),
-            );
+            .center_y()
+            .gap(10.)
+            .child(label(app.label(), 15., true, ink()).truncate())
+            .child(small(scope).truncate());
+        if !app.members.is_empty() {
+            title = title.child(small(format!("{} 个入口", 1 + app.members.len())));
+        }
+        let line =
+            row()
+                .key(format!("app-{index}"))
+                .center_y()
+                .w_full()
+                .gap(10.)
+                .px(14.)
+                .py(12.)
+                .fill(bg())
+                .radius(10.)
+                .child(el().w(3.).h(32.).radius(1.5).fill(if port.is_some() {
+                    accent()
+                } else {
+                    edge()
+                }))
+                .child(fluid().gap(5.).child(title).child(
+                    small(format!("{}   /   {}   /   {}", app.provider, node, mode)).truncate(),
+                ))
+                .child(small(status));
         let mut line = line.child(button(
             format!("enable-{index}"),
-            if app.enabled {
-                "已启用"
-            } else {
-                "已停用"
-            },
+            if app.enabled { "停用" } else { "启用" },
             false,
             !s.busy,
             move |s, _| {
@@ -394,40 +450,20 @@ fn apps(s: &State) -> El {
                 s.show_result(result);
             },
         ));
-        if app.enabled
-            && s.ready
-            && !s.pending
-            && let Some(&port) = s.ports.get(&app.target())
-        {
+        if let Some(port) = port {
             line = line.child(button(
                 format!("probe-{index}"),
-                "验证连接",
+                "验证节点",
                 false,
                 !s.busy,
-                move |s, _| {
-                    s.probe_connection(port);
-                },
+                move |s, _| s.probe_connection(port),
             ));
-            if let Some(distro) = &app.wsl_distribution {
-                let distro = distro.clone();
-                line = line.child(button(
-                    format!("copy-wsl-{index}"),
-                    "复制 WSL 命令",
-                    false,
-                    !s.busy,
-                    move |s, tx| {
-                        let live = if STABLE { "" } else { " --dev" };
-                        tx.copy(format!(
-                            "slyne desktop{live} wsl-exec '{}' -- bash",
-                            distro.replace('\'', "''")
-                        ));
-                        s.note(
-                            "已复制命令。在 PowerShell 运行后，代理仅传给该 Bash 会话及其子进程。",
-                        );
-                    },
-                ));
-            } else if s.profile.local && !windows::admin() && Path::new(&app.path).is_file() {
-                let path = app.path.clone();
+            if s.profile.local
+                && !windows::admin()
+                && app.wsl_distribution.is_none()
+                && let Ok(paths) = targets::resolve(&app.path)
+                && let Some(path) = paths.into_iter().find(|p| Path::new(p).is_file())
+            {
                 line = line.child(button(
                     format!("launch-{index}"),
                     "启动应用",
@@ -440,9 +476,18 @@ fn apps(s: &State) -> El {
                 ));
             }
         }
+        let needs_setup = app
+            .wsl_distribution
+            .iter()
+            .chain(&app.wsl_children)
+            .any(|d| !s.shell_info.get(d).is_some_and(Option::is_some));
         list = list.child(line.child(button(
             format!("edit-{index}"),
-            "编辑",
+            if needs_setup {
+                "编辑与接入"
+            } else {
+                "编辑"
+            },
             false,
             !s.busy,
             move |s, _| s.edit_app(index),
@@ -463,174 +508,324 @@ fn apps(s: &State) -> El {
 fn app_picker(s: &State) -> El {
     let mut list = card().child(field(
         "search",
-        "搜索运行中的应用",
+        "搜索应用、子进程或发行版",
         &s.search,
         false,
         |s| &mut s.search,
     ));
-    let term = s.search.text.to_ascii_lowercase();
-    for (i, path) in s
-        .inventory
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.to_ascii_lowercase().contains(&term))
-    {
-        let selected = path.clone();
-        let name = Path::new(path)
-            .file_stem()
-            .and_then(|v| v.to_str())
-            .unwrap_or(path);
+    let term = s.search.text.trim().to_lowercase();
+    let mut count = 0;
+    for (i, item) in s.inventory.iter().enumerate() {
+        if !term.is_empty()
+            && !item.name.to_lowercase().contains(&term)
+            && !item.path.to_lowercase().contains(&term)
+            && !item
+                .children
+                .iter()
+                .any(|p| p.to_lowercase().contains(&term))
+        {
+            continue;
+        }
+        count += 1;
+        let existing = s.profile.apps.iter().position(|app| match &item.distro {
+            Some(name) => app
+                .wsl_distribution
+                .as_ref()
+                .is_some_and(|d| d.eq_ignore_ascii_case(name)),
+            None => app.contains(&item.path),
+        });
+        let detail = if item.distro.is_some() {
+            "为此发行版的新终端设置默认代理".to_owned()
+        } else {
+            let tools = item
+                .children
+                .iter()
+                .filter_map(|p| Path::new(p).file_stem()?.to_str())
+                .take(3)
+                .collect::<Vec<_>>();
+            if tools.is_empty() {
+                item.path.clone()
+            } else {
+                format!("包含 {}   ·   {}", tools.join("、"), item.path)
+            }
+        };
+        let path = item.path.clone();
+        let distro = item.distro.clone();
+        let name = if item.processes > 1 {
+            format!("{}    ·    {} 个进程", item.name, item.processes)
+        } else {
+            item.name.clone()
+        };
         list = list.child(
             row()
                 .w_full()
                 .key(format!("process-{i}"))
                 .center_y()
-                .gap(13.)
+                .gap(12.)
+                .py(6.)
                 .child(
-                    col()
-                        .grow(1.)
-                        .gap(3.)
-                        .child(label(name, 14., true, ink()))
-                        .child(small(path)),
+                    fluid()
+                        .gap(4.)
+                        .child(label(name, 14., true, ink()).truncate())
+                        .child(small(detail).truncate_middle()),
                 )
                 .child(button(
                     format!("choose-{i}"),
-                    "选择",
+                    if existing.is_some() {
+                        "编辑已有应用"
+                    } else {
+                        "选择"
+                    },
                     false,
                     !s.busy,
                     move |s, _| {
-                        let result = s.accept_file(PathBuf::from(&selected), FileFor::App);
+                        if let Some(index) = existing {
+                            s.edit_app(index);
+                            return;
+                        }
+                        let result = match &distro {
+                            Some(name) => s.choose_distro(name),
+                            None => s.accept_file(PathBuf::from(&path), FileFor::App),
+                        };
                         s.show_result(result);
                     },
                 )),
         );
     }
-    let mut page = col()
+    if !s.busy && count == 0 {
+        list = list.child(small("没有匹配的应用。可以选择本机程序文件，或刷新列表。"));
+    }
+    col()
         .w_full()
         .gap(13.)
         .child(header(
             "添加应用",
-            "选择正在运行的程序、多个 EXE，或一个 WSL 发行版。",
-            Some(button(
-                "browse-app",
-                "选择一个或多个 EXE",
-                true,
-                !s.busy,
-                |s, tx| s.choose_members(tx, false),
-            )),
+            "同一应用的进程合并显示。搜索工具名可以找到调用它的应用。",
+            Some(
+                row()
+                    .gap(8.)
+                    .child(cancel(s))
+                    .child(button("refresh", "刷新", false, !s.busy, |s, _| {
+                        s.select_app()
+                    }))
+                    .child(button(
+                        "browse-app",
+                        "选择程序文件",
+                        true,
+                        !s.busy,
+                        |s, tx| s.choose_members(tx, false),
+                    )),
+            ),
         ))
-        .child(cancel(s));
-    if !s.distros.is_empty() {
-        let mut distros = card()
-            .child(heading("WSL 发行版"))
-            .child(small("通过 Windows 的回环代理为 Linux 命令联网。"));
-        for (i, distro) in s.distros.iter().enumerate() {
-            let name = distro.clone();
-            distros = distros.child(button(
-                format!("distro-{i}"),
-                distro,
-                false,
-                !s.busy,
-                move |s, _| {
-                    let result = s.choose_distro(&name);
-                    s.show_result(result);
-                },
-            ));
-        }
-        page = page.child(distros);
-    }
-    page.child(list)
+        .child(list)
 }
 
 fn cancel(s: &State) -> El {
     button("cancel", "返回", false, !s.busy, |s, _| s.page(s.page))
 }
 
+fn node_choices(s: &State, labels: &[String], default_for: Option<usize>) -> El {
+    let term = s.nodes_search.text.trim().to_lowercase();
+    let mut list = col().gap(5.).w_full().key(format!(
+        "choices-{:?}-{}-{}",
+        default_for, s.draft_app.provider, term
+    ));
+    let mut count = 0;
+    for (i, n) in labels
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.to_lowercase().contains(&term))
+    {
+        count += 1;
+        let selected = match default_for {
+            Some(_) => s.draft_source.default.as_ref() == Some(n),
+            None => s.draft_app.node.as_ref() == Some(n),
+        };
+        let name = n.clone();
+        list = list.child(
+            button(format!("node-{i}"), n, selected, !s.busy, move |s, _| {
+                if let Some(index) = default_for {
+                    let mut next = s.profile.clone();
+                    next.providers[index].default = Some(name.clone());
+                    let result = s.persist(next);
+                    if result.is_ok() {
+                        s.draft_source.default = Some(name.clone());
+                    }
+                    s.show_result(result);
+                } else {
+                    s.draft_app.node = Some(name.clone());
+                }
+            })
+            .w_full(),
+        );
+    }
+    if count == 0 {
+        list = list.child(small("没有匹配的节点"));
+    }
+    col()
+        .w_full()
+        .gap(9.)
+        .child(field(
+            "find-node",
+            &format!("搜索节点   ·   {count} / {}", labels.len()),
+            &s.nodes_search,
+            false,
+            |s| &mut s.nodes_search,
+        ))
+        .child(
+            list.h((count as f32 * 39.).clamp(36., 195.))
+                .min_h(0.)
+                .scroll(ScrollSpec::default()),
+        )
+}
+
+fn shell_controls(s: &State, distro: &str, i: usize) -> El {
+    let mut line = row().w_full().center_y().gap(8.).child(
+        fluid()
+            .gap(4.)
+            .child(label(distro, 14., true, ink()).truncate())
+            .child(
+                small(
+                    s.shell_info
+                        .get(distro)
+                        .map(|state| state.as_deref().unwrap_or("未启用自动接入"))
+                        .unwrap_or("首次使用需开启自动接入"),
+                )
+                .truncate(),
+            ),
+    );
+    for (action, caption) in [
+        ("status", "查看状态"),
+        ("on", "开启自动接入"),
+        ("off", "移除接入"),
+    ] {
+        let name = distro.to_owned();
+        line = line.child(button(
+            format!("wsl-{action}-{i}"),
+            caption,
+            false,
+            !s.busy,
+            move |s, _| s.manage_shell(name.clone(), action),
+        ));
+    }
+    line
+}
+
 fn app_editor(s: &State) -> El {
-    let mut providers = col().gap(6.).w_full().child(small("代理商"));
+    let app = &s.draft_app;
+    let mut providers = col().gap(6.).w_full();
     for (i, p) in s.profile.providers.iter().enumerate() {
         let name = p.name.clone();
-        let node = p.default.clone();
-        providers = providers.child(button(
-            format!("provider-{i}"),
-            &p.name,
-            s.draft_app.provider == p.name,
-            !s.busy,
-            move |s, _| {
-                s.draft_app.provider = name.clone();
-                s.draft_app.node = node.clone();
-            },
-        ));
+        providers = providers.child(
+            button(
+                format!("provider-{i}"),
+                &p.name,
+                app.provider == p.name,
+                !s.busy,
+                move |s, _| {
+                    if s.draft_app.provider != name {
+                        s.draft_app.provider = name.clone();
+                        s.draft_app.node = None;
+                        s.nodes_search = TextEdit::new("");
+                    }
+                },
+            )
+            .w_full(),
+        );
     }
-    let mut nodes = col().gap(6.).w_full().child(small("节点"));
-    if let Some(p) = s
-        .profile
-        .providers
-        .iter()
-        .find(|p| p.name == s.draft_app.provider)
-    {
-        nodes = nodes.child(button(
-            "node-default",
-            "使用代理商默认节点",
-            s.draft_app.node.is_none(),
-            !s.busy,
-            |s, _| s.draft_app.node = None,
-        ));
-        if let Some(choices) = s.profile.providers.iter().find(|a| a.name == p.name) {
-            for (i, n) in choices.labels.iter().enumerate() {
-                let selection = n.clone();
-                nodes = nodes.child(button(
-                    format!("node-{i}"),
-                    n,
-                    s.draft_app.node.as_ref() == Some(n),
-                    !s.busy,
-                    move |s, _| s.draft_app.node = Some(selection.clone()),
-                ));
-            }
+    let mut nodes = card().w(0.).grow(1.).min_w(0.).child(heading("节点"));
+    if let Some(p) = s.profile.providers.iter().find(|p| p.name == app.provider) {
+        if p.labels.is_empty() {
+            nodes =
+                nodes.child(small(format!("SOCKS5 · {}:{}", p.host, p.upstream)).truncate_middle());
+        } else {
+            let current = app
+                .node
+                .as_ref()
+                .or(p.default.as_ref())
+                .map(String::as_str)
+                .unwrap_or("未选择");
+            nodes = nodes
+                .child(small(format!("当前 · {current}")).truncate())
+                .child(
+                    button(
+                        "node-default",
+                        "跟随代理商默认节点",
+                        app.node.is_none(),
+                        !s.busy,
+                        |s, _| s.draft_app.node = None,
+                    )
+                    .w_full(),
+                )
+                .child(node_choices(s, &p.labels, None));
         }
     }
-    let mut rules = col().gap(6.).w_full().child(small("策略")).child(button(
-        "global",
-        "应用全局",
-        s.draft_app.rule_set.is_none(),
-        !s.busy,
-        |s, _| s.draft_app.rule_set = None,
-    ));
-    for (i, r) in s.profile.sets.iter().enumerate() {
-        let name = r.name.clone();
-        rules = rules.child(button(
-            format!("policy-{i}"),
-            &r.name,
-            s.draft_app.rule_set.as_ref() == Some(&r.name),
+    let mut rules = col().w_full().gap(6.).child(
+        button(
+            "global",
+            "应用全局",
+            app.rule_set.is_none(),
             !s.busy,
-            move |s, _| s.draft_app.rule_set = Some(name.clone()),
-        ));
+            |s, _| s.draft_app.rule_set = None,
+        )
+        .w_full(),
+    );
+    for (i, rule) in s.profile.sets.iter().enumerate() {
+        let name = rule.name.clone();
+        rules = rules.child(
+            button(
+                format!("policy-{i}"),
+                &rule.name,
+                app.rule_set.as_ref() == Some(&rule.name),
+                !s.busy,
+                move |s, _| s.draft_app.rule_set = Some(name.clone()),
+            )
+            .w_full(),
+        );
     }
     let sections = row()
         .w_full()
-        .gap(12.)
-        .child(card().w(230.).child(providers))
-        .child(card().w(230.).child(rules))
+        .gap(13.)
         .child(
-            card()
-                .grow(1.)
-                .max_h(320.)
-                .child(nodes.scroll(ScrollSpec::default())),
-        );
-    let save = button("save-app", "保存应用组", true, !s.busy, |s, _| {
-        s.save_app()
-    });
-    let mut actions = row().gap(9.).center_y().child(cancel(s)).child(save);
+            fluid()
+                .gap(13.)
+                .child(
+                    card().child(heading("代理商")).child(
+                        providers
+                            .max_h(160.)
+                            .key("providers")
+                            .scroll(ScrollSpec::default()),
+                    ),
+                )
+                .child(
+                    card().child(heading("策略")).child(
+                        rules
+                            .max_h(160.)
+                            .key("policies")
+                            .scroll(ScrollSpec::default()),
+                    ),
+                ),
+        )
+        .child(nodes);
+    let mut actions = row().gap(8.).child(cancel(s));
     if let Some(index) = s.original {
         actions = actions.child(button(
             "remove-app",
-            "移除应用",
+            if s.confirm_delete {
+                "确认移除"
+            } else {
+                "移除应用"
+            },
             false,
             !s.busy,
             move |s, _| {
-                let mut profile = s.profile.clone();
-                profile.apps.remove(index);
-                let result = s.persist(profile);
+                if !s.confirm_delete {
+                    s.confirm_delete = true;
+                    return;
+                }
+                let mut next = s.profile.clone();
+                next.apps.remove(index);
+                let result = s.persist(next);
                 if result.is_ok() {
                     s.editing = Editing::None;
                 }
@@ -638,79 +833,158 @@ fn app_editor(s: &State) -> El {
             },
         ));
     }
-    let mut targets = card().child(heading("接管目标")).child(field(
-        "app-name",
-        "应用组名称",
-        &s.label,
-        false,
-        |s| &mut s.label,
-    ));
-    if let Some(distro) = &s.draft_app.wsl_distribution {
+    actions = actions.child(button("save-app", "保存", true, !s.busy, |s, _| {
+        s.save_app()
+    }));
+    let mut targets = card().child(field("app-name", "应用名称", &s.label, false, |s| {
+        &mut s.label
+    }));
+    if let Some(distro) = &app.wsl_distribution {
         targets = targets
-            .child(small(format!("WSL · {distro}")))
-            .child(small("代理仅传给通过 Slyne 启动的命令及其子进程。"));
-        if s.original
-            .is_some_and(|i| s.profile.apps[i].wsl_distribution.is_none())
-        {
-            targets = targets.child(small("保存后，这个发行版入口会替换旧的 wsl.exe 规则。"));
-        }
+            .child(heading("发行版默认代理"))
+            .child(
+                small(
+                    "独立打开的终端使用这里的设置。启用了 WSL 继承的应用优先使用自己的节点和规则。",
+                )
+                .wrap_anywhere(),
+            )
+            .child(shell_controls(s, distro, 0));
     } else {
         targets = targets.child(
             row()
                 .w_full()
                 .center_y()
                 .gap(8.)
-                .child(heading("可执行文件"))
+                .child(heading("接管范围"))
                 .child(el().grow(1.))
                 .child(button(
-                    "more-apps",
-                    "添加其他 EXE",
+                    "children",
+                    if app.include_children {
+                        "已包含子进程和工具"
+                    } else {
+                        "仅应用本身"
+                    },
+                    app.include_children,
+                    !s.busy,
+                    |s, _| {
+                        s.draft_app.include_children = !s.draft_app.include_children;
+                        if !s.draft_app.include_children {
+                            s.draft_app.wsl_children.clear();
+                        }
+                    },
+                ))
+                .child(button(
+                    "targets",
+                    if s.expanded {
+                        "收起程序文件".to_string()
+                    } else {
+                        format!("程序文件 · {}", 1 + app.members.len())
+                    },
                     false,
                     !s.busy,
-                    |s, tx| s.choose_members(tx, true),
+                    |s, _| s.expanded = !s.expanded,
+                ))
+                .child(button(
+                    "more-apps",
+                    "添加程序文件",
+                    false,
+                    !s.busy,
+                    |s, tx| {
+                        s.expanded = true;
+                        s.choose_members(tx, true)
+                    },
                 )),
         );
-        targets = targets.child(small(&s.draft_app.path));
-        for (i, file) in s.draft_app.members.iter().enumerate() {
-            targets = targets.child(
-                row()
+        if s.expanded {
+            for (i, file) in app.paths().enumerate() {
+                let mut line = row()
                     .w_full()
-                    .gap(9.)
+                    .gap(8.)
                     .center_y()
-                    .child(small(file).grow(1.))
-                    .child(button(
+                    .child(small(file).w(0.).grow(1.).wrap_anywhere());
+                if !app.members.is_empty() {
+                    line = line.child(button(
                         format!("remove-member-{i}"),
                         "移除",
                         false,
                         !s.busy,
                         move |s, _| {
-                            s.draft_app.members.remove(i);
+                            if i == 0 {
+                                s.draft_app.path = s.draft_app.members.remove(0);
+                            } else {
+                                s.draft_app.members.remove(i - 1);
+                            }
                         },
-                    )),
-            );
+                    ));
+                }
+                targets = targets.child(line);
+            }
         }
-        targets = targets.child(button(
-            "children",
-            if s.draft_app.include_children {
-                "已包含子进程和工具"
-            } else {
-                "仅接管所选 EXE"
-            },
-            s.draft_app.include_children,
-            !s.busy,
-            |s, _| s.draft_app.include_children = !s.draft_app.include_children,
-        ));
+        if app.include_children && (!s.distros.is_empty() || !app.wsl_children.is_empty()) {
+            targets = targets.child(
+                small("让此应用调用的 WSL 工具继承当前代理。独立终端仍使用发行版自己的设置。")
+                    .wrap_anywhere(),
+            );
+            let mut choices = s.distros.clone();
+            for d in &app.wsl_children {
+                if !choices.iter().any(|name| name.eq_ignore_ascii_case(d)) {
+                    choices.push(d.clone());
+                }
+            }
+            for (i, d) in choices.into_iter().enumerate() {
+                let on = app
+                    .wsl_children
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&d));
+                let name = d.clone();
+                targets = targets.child(
+                    button(
+                        format!("inherit-{i}"),
+                        format!("{}   ·   {d}", if on { "已继承" } else { "开启 WSL 继承" }),
+                        on,
+                        !s.busy,
+                        move |s, _| {
+                            if on {
+                                s.draft_app
+                                    .wsl_children
+                                    .retain(|v| !v.eq_ignore_ascii_case(&name));
+                            } else {
+                                s.draft_app.wsl_children.push(name.clone());
+                            }
+                        },
+                    )
+                    .w_full(),
+                );
+                if on {
+                    targets = targets.child(shell_controls(s, &d, i));
+                }
+            }
+        }
+    }
+    if app.wsl_distribution.is_some() || !app.wsl_children.is_empty() {
+        targets=targets.child(small("自动接入由此发行版共用，点击后立即更新当前 Linux 用户已有的 Bash / Zsh 启动文件。仅对新 Shell 中读取代理变量的程序生效。移除会同时关闭该发行版的自动继承。").wrap_anywhere());
     }
     col()
         .w_full()
         .gap(13.)
         .child(header(
-            "编辑应用组",
-            "组内的目标共用代理商、节点和规则集。",
+            if s.original.is_some() {
+                "编辑应用"
+            } else {
+                "配置应用"
+            },
+            "设置此应用的接管范围、节点和策略。",
             Some(actions),
         ))
         .child(targets)
         .child(sections)
+        .child(button(
+            "save-bottom",
+            "保存应用",
+            true,
+            !s.busy,
+            |s, _| s.save_app(),
+        ))
 }
 
 fn library(s: &State, providers: bool) -> El {
@@ -771,11 +1045,10 @@ fn library(s: &State, providers: bool) -> El {
                     .center_y()
                     .gap(12.)
                     .child(
-                        col()
-                            .grow(1.)
+                        fluid()
                             .gap(5.)
-                            .child(heading(name))
-                            .child(small(detail)),
+                            .child(heading(name).truncate())
+                            .child(small(detail).truncate()),
                     )
                     .child(button(
                         format!("library-edit-{i}"),
@@ -863,10 +1136,18 @@ fn rule_editor(s: &State) -> El {
     if let Some(i) = s.original {
         actions = actions.child(button(
             "delete-rule",
-            "删除规则集",
+            if s.confirm_delete {
+                "确认删除"
+            } else {
+                "删除规则集"
+            },
             false,
             !s.busy,
             move |s, _| {
+                if !s.confirm_delete {
+                    s.confirm_delete = true;
+                    return;
+                }
                 let result = remove_from_library(s, false, i);
                 s.show_result(result);
             },
@@ -949,7 +1230,7 @@ fn source_editor(s: &State) -> El {
                 )),
         );
     let mut form = match s.draft_source.source.as_str() {
-        "file" => form.child(small(&s.draft_source.file_name)),
+        "file" => form.child(small(&s.draft_source.file_name).wrap_anywhere()),
         "socks" => form
             .child(field("host", "主机地址", &s.host, false, |s| {
                 &mut s.host
@@ -962,7 +1243,14 @@ fn source_editor(s: &State) -> El {
                 .key("url")
                 .label("HTTPS 订阅链接")
                 .color(ink())
-                .placeholder("粘贴订阅链接", muted())
+                .placeholder(
+                    if s.draft_source.secret.is_empty() {
+                        "粘贴订阅链接"
+                    } else {
+                        "已保存订阅链接，留空可刷新"
+                    },
+                    muted(),
+                )
                 .fill(bg())
                 .border(1., edge())
                 .radius(8.)
@@ -988,34 +1276,32 @@ fn source_editor(s: &State) -> El {
         },
     ));
     if let Some(index) = s.original {
-        if !s.draft_source.labels.is_empty() {
-            let mut choices = col().gap(6.).child(small("默认节点"));
-            for (i, node) in s.draft_source.labels.iter().enumerate() {
-                let node = node.clone();
-                choices = choices.child(button(
-                    format!("default-node-{i}"),
-                    node.clone(),
-                    s.draft_source.default.as_ref() == Some(&node),
-                    !s.busy,
-                    move |s, _| {
-                        let mut next = s.profile.clone();
-                        next.providers[index].default = Some(node.clone());
-                        let result = s.persist(next);
-                        if result.is_ok() {
-                            s.draft_source.default = Some(node.clone());
-                        }
-                        s.show_result(result);
-                    },
-                ));
-            }
-            form = form.child(choices.max_h(220.).scroll(ScrollSpec::default()));
+        if !s.draft_source.labels.is_empty() && s.draft_source.source != "socks" {
+            form = form
+                .child(label("默认节点", 15., true, ink()))
+                .child(
+                    small(format!(
+                        "当前 · {}   （选择后立即保存）",
+                        s.draft_source.default.as_deref().unwrap_or("未选择")
+                    ))
+                    .truncate(),
+                )
+                .child(node_choices(s, &s.draft_source.labels, Some(index)));
         }
         form = form.child(button(
             "delete-source",
-            "删除代理商",
+            if s.confirm_delete {
+                "确认删除"
+            } else {
+                "删除代理商"
+            },
             false,
             !s.busy,
             move |s, _| {
+                if !s.confirm_delete {
+                    s.confirm_delete = true;
+                    return;
+                }
                 let result = remove_from_library(s, true, index);
                 s.show_result(result);
             },
@@ -1073,7 +1359,7 @@ fn setup(s: &State) -> El {
                 "download-update",
                 "下载新版",
                 true,
-                !s.busy,
+                !s.busy && !s.checking_update,
                 |s, _| s.download_update(),
             ));
         }
@@ -1088,7 +1374,7 @@ fn setup(s: &State) -> El {
                     "退出并安装"
                 },
                 true,
-                !s.busy && s.install_after_stop.is_none(),
+                !s.busy && !s.checking_update && s.install_after_stop.is_none(),
                 |s, _| s.install_update(),
             ));
         }
@@ -1150,11 +1436,10 @@ fn setup(s: &State) -> El {
             .center_y()
             .gap(9.)
             .child(
-                col()
-                    .grow(1.)
+                fluid()
                     .gap(4.)
                     .child(label(caption, 14., true, ink()))
-                    .child(small(value.to_string_lossy())),
+                    .child(small(value.to_string_lossy()).truncate_middle()),
             )
             .child(button(key, "选择文件", false, !s.busy, move |s, tx| {
                 s.choose_file(tx, kind)
@@ -1245,7 +1530,7 @@ fn setup(s: &State) -> El {
             "管理运行组件、接入方式与软件更新。",
             None,
         ))
+        .child(update)
         .child(engines)
         .child(access)
-        .child(update)
 }

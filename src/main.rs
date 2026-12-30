@@ -2,6 +2,8 @@ mod config;
 #[cfg(windows)]
 mod desktop_cli;
 mod import;
+#[cfg(windows)]
+mod inventory;
 mod nodes;
 #[cfg(windows)]
 mod probe;
@@ -261,7 +263,7 @@ fn run_config(
         "Mihomo 拒绝此配置，请检查内核版本和所选节点协议"
     );
     let report = json!({"schema":2,"ok":true,"nodes":len,"skipped":skipped,"apps":count,
-        "mode":if local{"local"}else{"apps"},"ports":ports,"listeners":plan.0.iter().map(|r|json!({"port":r.port,"apps":r.apps,"saved_targets":r.saved_targets})).collect::<Vec<_>>()});
+        "mode":if local{"local"}else{"apps"},"ports":ports,"listeners":plan.0.iter().map(|r|json!({"port":r.port,"apps":r.apps,"saved_targets":r.saved_targets,"wsl_callers":r.wsl_callers})).collect::<Vec<_>>()});
     if check {
         if json {
             println!("{report}");

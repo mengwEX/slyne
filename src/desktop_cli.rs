@@ -39,6 +39,8 @@ pub struct Desktop {
 enum Action {
     /// Return saved apps, routes, rules and node labels as JSON. Subscription secrets are omitted.
     Show,
+    /// List running app trees and WSL distributions together.
+    Discover,
     /// Resolve saved app targets and ports without connecting to the network.
     Plan,
     /// Save local runtime paths, mode or the first listener port.
@@ -67,6 +69,9 @@ enum Action {
         rule_set: Option<String>,
         #[arg(long)]
         no_children: bool,
+        /// Let WSL shells launched by the app inherit this route. Repeat for other distributions.
+        #[arg(long, conflicts_with_all=["no_children","wsl"])]
+        wsl_children: Vec<String>,
         #[arg(long)]
         disabled: bool,
     },
@@ -120,6 +125,14 @@ enum Action {
     },
     /// List WSL distributions without starting them.
     WslList,
+    /// Manage shell integration for the distribution's default Linux user.
+    WslShell {
+        distribution: String,
+        #[arg(value_parser = ["on", "off", "status"])]
+        state: String,
+    },
+    /// Resolve the calling process tree, falling back to the selected distribution. Prints a port only.
+    WslPort { distribution: String },
     /// Run a command inside a configured WSL distribution through its active proxy port.
     WslExec {
         distribution: String,
@@ -160,8 +173,22 @@ pub fn execute(args: Desktop) -> Result<()> {
         }
         Action::Stop => return emit(json!({"stop_requested":session::request_stop(&root)?})),
         Action::WslList => return emit(json!({"distributions":wsl::distros()?})),
+        Action::Discover => return emit(json!({"apps":crate::inventory::discover()?})),
+        Action::WslShell {
+            distribution,
+            state,
+        } => {
+            let report = wsl::shell(&distribution, &state, args.dev, &root)?;
+            return emit(json!({"distribution":distribution,"integration":report}));
+        }
+        Action::WslPort { distribution } => {
+            if let Some(port) = shell_port(&root, &distribution)? {
+                println!("{port}");
+            }
+            return Ok(());
+        }
         Action::Probe { port } => {
-            let port = port.map_or_else(|| live_port(&root, None), Ok)?;
+            let port = port.map_or_else(|| live_port(&root), Ok)?;
             let (status, elapsed) = crate::probe::openai(port)?;
             return emit(
                 json!({"port":port,"target":"api.openai.com","http_status":status,"elapsed_ms":elapsed}),
@@ -172,8 +199,8 @@ pub fn execute(args: Desktop) -> Result<()> {
             command,
         } => {
             ensure!(config::valid_wsl_name(&distribution), "WSL 发行版名称无效");
-            let target = config::wsl_target(&distribution);
-            let port = live_port(&root, Some(&target))?;
+            let port = shell_port(&root, &distribution)?
+                .context("当前会话没有匹配的应用或发行版，请先启用对应的代理")?;
             std::process::exit(
                 wsl::exec(&distribution, port, &command)?
                     .code()
@@ -183,7 +210,7 @@ pub fn execute(args: Desktop) -> Result<()> {
         _ => {}
     }
 
-    let before = Profile::load(&root)?;
+    let (before, merged) = Profile::load_with_changes(&root)?;
     let mut next = before.clone();
     match args.action {
         Action::Show => {
@@ -192,16 +219,17 @@ pub fn execute(args: Desktop) -> Result<()> {
             let apps: Vec<_> = before.apps.iter().map(|a|
                 json!({"name":a.label(),"path":a.path,"members":a.members,"wsl_distribution":a.wsl_distribution,
                     "provider":a.provider,"node":a.node,"rule_set":a.rule_set,"enabled":a.enabled,
-                    "include_children":a.include_children})).collect();
+                    "include_children":a.include_children,"wsl_children":a.wsl_children})).collect();
             return emit(
-                json!({"apps":apps,"providers":providers,"rule_sets":before.sets,
+                json!({"apps":apps,"providers":providers,"rule_sets":before.sets,"migrated":merged,
                 "base_port":before.port,"mode":if before.local {"local"}else{"application"}}),
             );
         }
         Action::Plan => {
             let (_, plan) = config(&before)?;
             return emit(json!({"listeners": plan.0.iter().map(|r|
-                json!({"port":r.port,"targets":r.apps,"windows_capture":r.filter_targets()>0&&!before.local})
+                json!({"port":r.port,"targets":r.apps,"windows_capture":r.filter_targets()>0&&!before.local,
+                    "wsl_callers":r.wsl_callers})
             ).collect::<Vec<_>>() }));
         }
         Action::Run { local, stdio } => {
@@ -240,6 +268,7 @@ pub fn execute(args: Desktop) -> Result<()> {
             node,
             rule_set,
             no_children,
+            wsl_children,
             disabled,
         } => {
             let name = clean_name(&name)?.to_owned();
@@ -262,6 +291,14 @@ pub fn execute(args: Desktop) -> Result<()> {
                 })
                 .transpose()?;
             let include_children = wsl.is_none() && !no_children;
+            for distro in &wsl_children {
+                ensure!(
+                    crate::wsl::registered()
+                        .iter()
+                        .any(|item| item.eq_ignore_ascii_case(distro)),
+                    "WSL 发行版不存在"
+                );
+            }
             if let Some(distro) = &wsl {
                 ensure!(
                     config::valid_wsl_name(distro)
@@ -279,7 +316,8 @@ pub fn execute(args: Desktop) -> Result<()> {
                         .file_name()
                         .and_then(|n| n.to_str())
                         .context("可执行文件名称无效")?;
-                    ensure!(!is_wsl_launcher(name), "请使用 --wsl 选择发行版");
+                    ensure!(!crate::wsl::launcher(name), "请使用 --wsl 选择发行版");
+                    ensure!(crate::inventory::selectable(name), "请选择可单独接管的应用");
                     ensure!(
                         p.extension()
                             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
@@ -297,29 +335,19 @@ pub fn execute(args: Desktop) -> Result<()> {
                 paths.remove(0)
             };
             let previous = group_index(&before, &name)?;
-            if !disabled {
-                ensure!(
-                    !next.apps.iter().enumerate().any(|(i, other)| {
-                        other.enabled
-                            && Some(i) != previous
-                            && std::iter::once(&path)
-                                .chain(&paths)
-                                .any(|p| !p.is_empty() && other.contains(p))
-                    }),
-                    "所选 EXE 已启用在另一个应用组中"
-                );
-            }
             let rule = AppRule {
                 name: name.clone(),
                 path,
                 members: paths,
                 wsl_distribution: wsl,
+                wsl_children,
                 provider: provider.name.clone(),
                 node,
                 rule_set,
                 enabled: !disabled,
                 include_children,
             };
+            before.validate_app(&rule, previous)?;
             if let Some(index) = previous {
                 next.apps[index] = rule;
             } else {
@@ -493,7 +521,9 @@ fn clean_name(name: &str) -> Result<&str> {
 
 fn group_index(profile: &Profile, name: &str) -> Result<Option<usize>> {
     let mut matches = profile.apps.iter().enumerate().filter(|(_, a)| {
-        a.label().eq_ignore_ascii_case(name) || a.target().eq_ignore_ascii_case(name)
+        a.label().eq_ignore_ascii_case(name)
+            || a.target().eq_ignore_ascii_case(name)
+            || (Path::new(name).is_absolute() && a.contains(name))
     });
     let first = matches.next().map(|(index, _)| index);
     ensure!(
@@ -503,26 +533,57 @@ fn group_index(profile: &Profile, name: &str) -> Result<Option<usize>> {
     Ok(first)
 }
 
-fn is_wsl_launcher(name: &str) -> bool {
-    ["wsl.exe", "wslhost.exe", "wslservice.exe", "vmmemwsl.exe"]
-        .iter()
-        .any(|entry| entry.eq_ignore_ascii_case(name))
+fn shell_port(root: &Path, distro: &str) -> Result<Option<u16>> {
+    ensure!(config::valid_wsl_name(distro), "WSL 发行版名称无效");
+    let Some(status) = session::read(root)? else {
+        return Ok(None);
+    };
+    let listeners = status["listeners"].as_array().context("代理会话无效")?;
+    let target = config::wsl_target(distro);
+    let mut inherited = std::collections::HashMap::new();
+    let mut fallback = None;
+    for row in listeners {
+        let Some(port) = row["port"].as_u64().and_then(|p| u16::try_from(p).ok()) else {
+            continue;
+        };
+        if row["apps"].as_array().into_iter().flatten().any(|a| {
+            a.as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&target))
+        }) {
+            fallback = Some(port);
+        }
+        for pair in row["wsl_callers"].as_array().into_iter().flatten() {
+            if pair[0]
+                .as_str()
+                .is_some_and(|d| d.eq_ignore_ascii_case(distro))
+            {
+                for path in pair[1]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    inherited.insert(crate::targets::identity(path), port);
+                }
+            }
+        }
+    }
+    if !inherited.is_empty() {
+        for caller in crate::inventory::callers()? {
+            if let Some(port) = inherited.get(&crate::targets::identity(&caller)) {
+                return Ok(Some(*port));
+            }
+        }
+    }
+    Ok(fallback)
 }
 
-fn live_port(root: &Path, target: Option<&str>) -> Result<u16> {
+fn live_port(root: &Path) -> Result<u16> {
     let status = session::read(root)?.context("该配置尚无运行中的代理，请先启动")?;
     let ports: Vec<_> = status["listeners"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|r| {
-            target.is_none_or(|target| {
-                r["apps"].as_array().into_iter().flatten().any(|a| {
-                    a.as_str()
-                        .is_some_and(|app| app.eq_ignore_ascii_case(target))
-                })
-            })
-        })
         .filter_map(|r| r["port"].as_u64().and_then(|n| u16::try_from(n).ok()))
         .collect();
     match ports.as_slice() {

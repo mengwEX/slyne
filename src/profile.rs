@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fs,
     io::Write,
     os::windows::fs::OpenOptionsExt,
@@ -15,6 +16,7 @@ pub struct AppRule {
     pub path: String,
     pub members: Vec<String>,
     pub wsl_distribution: Option<String>,
+    pub wsl_children: Vec<String>,
     pub provider: String,
     pub node: Option<String>,
     pub rule_set: Option<String>,
@@ -29,6 +31,7 @@ impl Default for AppRule {
             path: String::new(),
             members: vec![],
             wsl_distribution: None,
+            wsl_children: vec![],
             provider: String::new(),
             node: None,
             rule_set: None,
@@ -61,15 +64,31 @@ impl AppRule {
     pub fn engine_entry(&self) -> Value {
         json!({
             "path": self.path, "members": self.members, "wsl_distribution": self.wsl_distribution,
+            "wsl_children": self.wsl_children,
             "provider": self.provider, "node": self.node, "rule_set": self.rule_set,
             "enabled": self.enabled, "include_children": self.include_children,
         })
     }
 
     pub fn contains(&self, path: &str) -> bool {
+        let key = crate::targets::identity(path);
+        self.paths().any(|p| crate::targets::identity(p) == key)
+    }
+
+    pub fn paths(&self) -> impl Iterator<Item = &String> {
         std::iter::once(&self.path)
             .chain(&self.members)
-            .any(|p| p.eq_ignore_ascii_case(path))
+            .filter(|p| !p.is_empty())
+    }
+
+    fn keys(&self) -> impl Iterator<Item = String> + '_ {
+        self.paths()
+            .map(|path| crate::targets::identity(path))
+            .chain(
+                self.wsl_distribution
+                    .iter()
+                    .map(|d| format!("wsl:{}", d.to_lowercase())),
+            )
     }
 }
 
@@ -172,7 +191,7 @@ impl Profile {
         .join(channel))
     }
 
-    pub fn load(root: &Path) -> Result<Self> {
+    fn stored(root: &Path) -> Result<Self> {
         match fs::read_to_string(root.join("profile.json")) {
             Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}'))
                 .context("配置无法读取。原文件已保留。"),
@@ -188,6 +207,89 @@ impl Profile {
         }
     }
 
+    // A previous desktop could save multiple versions of a Store app using
+    // different nodes. Prefer enabled entries, then the last added one.
+    // Only remove the conflicting executable from a multi-entry rule.
+    pub fn load_with_changes(root: &Path) -> Result<(Self, Vec<String>)> {
+        let mut profile = Self::stored(root)?;
+        let mut changes = Vec::new();
+        for app in &mut profile.apps {
+            if app.wsl_distribution.is_none()
+                && app.members.is_empty()
+                && crate::wsl::launcher(&app.path)
+                && let Some(distro) = crate::wsl::registered().into_iter().next()
+            {
+                if app.name.is_empty() || app.name.eq_ignore_ascii_case("wsl") {
+                    app.name = format!("WSL · {distro}");
+                }
+                app.path.clear();
+                app.include_children = false;
+                app.wsl_distribution = Some(distro);
+                changes.push("WSL".into());
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut remove = HashSet::new();
+        for enabled in [true, false] {
+            for (i, app) in profile.apps.iter_mut().enumerate().rev() {
+                if app.enabled != enabled {
+                    continue;
+                }
+                let label = app.label().to_owned();
+                if let Some(distro) = &app.wsl_distribution {
+                    if !seen.insert(format!("wsl:{}", distro.to_lowercase())) {
+                        remove.insert(i);
+                        changes.push(label);
+                    }
+                    continue;
+                }
+                let before = app.paths().count();
+                let mut paths = app
+                    .paths()
+                    .filter(|p| seen.insert(crate::targets::identity(p)))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if paths.len() < before {
+                    changes.push(label);
+                    if paths.is_empty() {
+                        remove.insert(i);
+                    } else {
+                        app.path = paths.remove(0);
+                        app.members = paths;
+                    }
+                }
+            }
+        }
+        for i in (0..profile.apps.len()).rev().filter(|i| remove.contains(i)) {
+            profile.apps.remove(i);
+        }
+        Ok((profile, changes))
+    }
+
+    pub fn validate_app(&self, app: &AppRule, original: Option<usize>) -> Result<()> {
+        let mut keys = HashSet::new();
+        ensure!(
+            app.keys().all(|key| keys.insert(key)),
+            "应用内有重复的入口。"
+        );
+        ensure!(!keys.is_empty(), "请先选择应用。");
+        for (i, existing) in self.apps.iter().enumerate() {
+            if Some(i) == original {
+                continue;
+            }
+            ensure!(
+                !existing.keys().any(|k| keys.contains(&k)),
+                "已在「{}」中配置，请编辑已有应用。",
+                existing.label()
+            );
+            ensure!(
+                !existing.label().eq_ignore_ascii_case(app.label()),
+                "已有同名应用，请修改名称。"
+            );
+        }
+        Ok(())
+    }
+
     pub fn save_checked(&self, root: &Path, before: &Self) -> Result<()> {
         fs::create_dir_all(root)?;
         let _lock = fs::OpenOptions::new()
@@ -197,10 +299,20 @@ impl Profile {
             .share_mode(0)
             .open(root.join(".profile.lock"))
             .context("配置正在写入，请稍后重试")?;
-        ensure!(
-            &Self::load(root)? == before,
-            "配置已被另一个进程修改，请重新加载"
-        );
+        let (current, changes) = Self::load_with_changes(root)?;
+        ensure!(&current == before, "配置已被另一个进程修改，请重新加载");
+        if !changes.is_empty() {
+            let mut backup = tempfile::Builder::new()
+                .prefix("profile-before-merge-")
+                .suffix(".json")
+                .tempfile_in(root)?;
+            std::io::copy(
+                &mut fs::File::open(root.join("profile.json"))?,
+                backup.as_file_mut(),
+            )?;
+            backup.as_file().sync_all()?;
+            backup.keep()?;
+        }
         let mut out = tempfile::NamedTempFile::new_in(root)?;
         serde_json::to_writer(out.as_file_mut(), self)?;
         out.as_file_mut().flush()?;

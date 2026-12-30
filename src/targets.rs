@@ -1,9 +1,26 @@
 use anyhow::Result;
 
+/// Use the same key before and after a Store update, even if the old
+/// directory is already gone. Different entry points remain distinct.
+#[cfg(windows)]
+pub fn identity(path: &str) -> String {
+    if let Some((family, relative)) = packages::entry(path) {
+        let len = family.iter().position(|&c| c == 0).unwrap_or(family.len());
+        format!(
+            "appx:{}\\{}",
+            String::from_utf16_lossy(&family[..len]),
+            relative.display()
+        )
+        .to_lowercase()
+    } else {
+        path.replace('/', "\\").to_lowercase()
+    }
+}
+
 pub fn resolve(path: &str) -> Result<Vec<String>> {
     #[cfg(windows)]
-    if let Some(result) = packages::resolve(path) {
-        return result;
+    if let Some((family, relative)) = packages::entry(path) {
+        return packages::installed_paths(&family, &relative);
     }
     Ok(vec![path.to_owned()])
 }
@@ -59,7 +76,7 @@ mod packages {
         Some(OsString::from_wide(&buffer[..len]).into())
     }
 
-    pub fn resolve(configured: &str) -> Option<Result<Vec<String>>> {
+    pub fn entry(configured: &str) -> Option<(Vec<u16>, PathBuf)> {
         let normalized = configured.replace('/', "\\");
         let mut components = Path::new(&normalized).components();
         while let Some(part) = components.next() {
@@ -75,13 +92,13 @@ mod packages {
                     return None;
                 }
                 let relative: PathBuf = remaining.iter().map(|part| part.as_os_str()).collect();
-                return Some(installed_paths(&family, &relative));
+                return Some((family, relative));
             }
         }
         None
     }
 
-    fn installed_paths(family: &[u16], relative: &Path) -> Result<Vec<String>> {
+    pub fn installed_paths(family: &[u16], relative: &Path) -> Result<Vec<String>> {
         let (mut count, mut chars) = (0, 0);
         // SAFETY: this first call only queries buffer sizes.
         let result = unsafe {

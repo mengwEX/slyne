@@ -2,6 +2,8 @@
 
 mod download;
 mod engine;
+#[path = "../../src/inventory.rs"]
+mod inventory;
 #[path = "../../src/probe.rs"]
 mod probe;
 #[path = "../../src/profile.rs"]
@@ -9,6 +11,8 @@ mod profile;
 #[path = "../../src/session.rs"]
 #[allow(dead_code)]
 mod session;
+#[path = "../../src/targets.rs"]
+mod targets;
 mod ui;
 #[path = "../../src/vault.rs"]
 #[allow(dead_code)]
@@ -34,14 +38,14 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Apps,
     Sources,
     Rules,
     Setup,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Editing {
     None,
     App,
@@ -74,7 +78,11 @@ struct State {
     url: SecretInput,
     fallback_direct: bool,
     search: TextEdit,
-    inventory: Vec<String>,
+    inventory: Vec<inventory::Application>,
+    nodes_search: TextEdit,
+    expanded: bool,
+    confirm_delete: bool,
+    shell_info: HashMap<String, Option<String>>,
     distros: Vec<String>,
     base_port: TextEdit,
     missing: Vec<&'static str>,
@@ -115,6 +123,10 @@ impl Default for State {
             fallback_direct: false,
             search: TextEdit::new(""),
             inventory: vec![],
+            nodes_search: TextEdit::new(""),
+            expanded: false,
+            confirm_delete: false,
+            shell_info: HashMap::new(),
             distros: vec![],
             base_port: TextEdit::new(""),
             missing: vec![],
@@ -144,6 +156,9 @@ impl State {
 
     fn page(&mut self, page: Page) {
         self.page = page;
+        self.original = None;
+        self.confirm_delete = false;
+        self.expanded = false;
         self.editing = Editing::None;
         self.url = SecretInput::new("");
         self.message.clear();
@@ -153,6 +168,9 @@ impl State {
     }
 
     fn persist(&mut self, next: Profile) -> Result<()> {
+        if next == self.profile {
+            return Ok(());
+        }
         if let Err(error) = next.save_checked(&self.root, &self.profile) {
             let _ = self.sync_profile();
             return Err(error);
@@ -168,7 +186,7 @@ impl State {
     }
 
     fn sync_profile(&mut self) -> Result<bool> {
-        let saved = Profile::load(&self.root)?;
+        let (saved, _) = Profile::load_with_changes(&self.root)?;
         if saved == self.profile {
             return Ok(false);
         }
@@ -360,37 +378,38 @@ impl State {
             "请选择本机已有的文件。"
         );
         let full = path.to_str().context("无法读取应用路径")?.to_owned();
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        ensure!(!wsl::launcher(&full), "请选择列表里的 WSL 应用。");
         ensure!(
-            !["wsl.exe", "wslhost.exe", "wslservice.exe", "vmmemwsl.exe"].contains(&name.as_str()),
-            "请添加 WSL 发行版，Windows 启动器不能代表 Linux 进程。"
-        );
-        ensure!(
-            name.ends_with(".exe")
-                && ![
-                    "slyne.exe",
-                    "slyne.desktop.exe",
-                    "slyne-desktop.exe",
-                    "proxifyre.exe",
-                    "svchost.exe"
-                ]
-                .contains(&name.as_str())
-                && !name.starts_with("mihomo")
-                && !full.starts_with(r"\\"),
+            inventory::selectable(&full) && !full.starts_with(r"\\"),
             "请选择可单独接管的本机 EXE。"
         );
         Ok(full)
     }
 
     fn accept_members(&mut self, files: Vec<PathBuf>, append: bool) -> Result<()> {
+        if !append && files.len() == 1 && wsl::launcher(&files[0].to_string_lossy()) {
+            let distro = self
+                .distros
+                .first()
+                .context("找不到已安装的 WSL 发行版")?
+                .clone();
+            return self.choose_distro(&distro);
+        }
         let mut paths = files
             .iter()
             .map(|file| Self::executable(file))
             .collect::<Result<Vec<_>>>()?;
+        if !append
+            && paths.len() == 1
+            && let Some(index) = self
+                .profile
+                .apps
+                .iter()
+                .position(|app| app.contains(&paths[0]))
+        {
+            self.edit_app(index);
+            return Ok(());
+        }
         for path in &paths {
             ensure!(
                 !self
@@ -429,15 +448,16 @@ impl State {
         match action {
             FileFor::App => {
                 let full = Self::executable(&path)?;
-                ensure!(
-                    !self.profile.apps.iter().any(|a| a.contains(&full)),
-                    "该应用已在列表中。"
-                );
+                if let Some(index) = self.profile.apps.iter().position(|a| a.contains(&full)) {
+                    self.edit_app(index);
+                    return Ok(());
+                }
+                self.prepare_app_editor();
                 let first = self.profile.providers.first().context("请先添加代理商。")?;
                 self.draft_app = AppRule {
                     path: full,
                     provider: first.name.clone(),
-                    node: first.default.clone(),
+                    node: None,
                     ..Default::default()
                 };
                 self.label = TextEdit::new(self.draft_app.label());
@@ -468,7 +488,16 @@ impl State {
         Ok(())
     }
 
+    fn prepare_app_editor(&mut self) {
+        self.distros = wsl::registered();
+        self.expanded = false;
+        self.confirm_delete = false;
+        self.nodes_search = TextEdit::new("");
+        self.message.clear();
+    }
+
     fn edit_app(&mut self, index: usize) {
+        self.prepare_app_editor();
         self.original = Some(index);
         self.draft_app = self.profile.apps[index].clone();
         self.label = TextEdit::new(self.draft_app.label());
@@ -477,38 +506,46 @@ impl State {
     }
 
     fn choose_distro(&mut self, distro: &str) -> Result<()> {
-        ensure!(
-            !self.profile.apps.iter().any(|a| a
-                .wsl_distribution
+        if let Some(index) = self.profile.apps.iter().position(|a| {
+            a.wsl_distribution
                 .as_ref()
-                .is_some_and(|name| name.eq_ignore_ascii_case(distro))),
-            "这个 WSL 发行版已添加。"
-        );
+                .is_some_and(|d| d.eq_ignore_ascii_case(distro))
+        }) {
+            self.edit_app(index);
+            return Ok(());
+        }
+        self.prepare_app_editor();
         let first = self.profile.providers.first().context("请先添加代理商。")?;
-        let legacy = self.profile.apps.iter().position(|app| {
-            app.members.is_empty()
-                && app.wsl_distribution.is_none()
-                && Path::new(&app.path)
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("wsl.exe"))
-        });
-        let routing = legacy
-            .map(|i| self.profile.apps[i].clone())
-            .unwrap_or_else(|| AppRule {
-                provider: first.name.clone(),
-                ..Default::default()
-            });
         self.draft_app = AppRule {
-            name: distro.into(),
-            path: String::new(),
+            name: format!("WSL · {distro}"),
+            provider: first.name.clone(),
             wsl_distribution: Some(distro.into()),
             include_children: false,
-            ..routing
+            ..Default::default()
         };
-        self.label = TextEdit::new(distro);
+        self.label = TextEdit::new(self.draft_app.label());
         self.editing = Editing::App;
-        self.original = legacy;
+        self.original = None;
         Ok(())
+    }
+
+    fn manage_shell(&mut self, distro: String, action: &'static str) {
+        let root = self.root.clone();
+        let name = distro.clone();
+        self.job(
+            "正在访问 WSL 用户配置…",
+            move || wsl::shell(&name, action, !STABLE, &root),
+            move |s, files, _| {
+                let info =
+                    (action != "off" && !files.is_empty()).then(|| format!("已启用 · {files}"));
+                s.shell_info.insert(distro.clone(), info.clone());
+                let info = info.as_deref().unwrap_or("未启用自动接入");
+                s.note(format!(
+                    "{distro} · {info}。修改接入方式后，请重新打开终端和使用 WSL 的应用。"
+                ));
+                Ok(())
+            },
+        );
     }
 
     fn select_app(&mut self) {
@@ -517,14 +554,16 @@ impl State {
             self.edit_source(None);
             return;
         }
+        self.original = None;
+        self.distros = wsl::registered();
+        self.inventory.clear();
         self.search = TextEdit::new("");
         self.editing = Editing::PickApp;
         self.job(
             "正在读取运行中的应用…",
-            || Ok((windows::running()?, wsl::distros().unwrap_or_default())),
-            |s, (list, distros), _| {
+            inventory::discover,
+            |s, list, _| {
                 s.inventory = list;
-                s.distros = distros;
                 Ok(())
             },
         );
@@ -533,10 +572,14 @@ impl State {
     fn save_app(&mut self) {
         let name = self.label.text.trim();
         if name.is_empty() || name.chars().count() > 48 || name.chars().any(char::is_control) {
-            self.note("应用组名称须为 1 至 48 个有效字符。");
+            self.note("应用名称须为 1 至 48 个有效字符。");
             return;
         }
         self.draft_app.name = name.to_owned();
+        if let Err(err) = self.profile.validate_app(&self.draft_app, self.original) {
+            self.note(err.to_string());
+            return;
+        }
         let mut next = self.profile.clone();
         if let Some(i) = self.original {
             next.apps[i] = self.draft_app.clone();
@@ -564,6 +607,7 @@ impl State {
             .cloned()
             .unwrap_or_default();
         self.original = index;
+        self.confirm_delete = false;
         self.label = TextEdit::new(&value.name);
         self.proxy_domains = TextEdit::new(&value.proxy.join("\n"));
         self.direct_domains = TextEdit::new(&value.direct.join("\n"));
@@ -574,8 +618,11 @@ impl State {
 
     fn unique_name(&self, name: &str, providers: bool) -> Result<()> {
         ensure!(
-            !name.is_empty() && name != "应用全局" && !name.chars().any(char::is_control),
-            "请填写有效的名称。"
+            !name.is_empty()
+                && name.chars().count() <= 48
+                && name != "应用全局"
+                && !name.chars().any(char::is_control),
+            "名称须为 1 至 48 个有效字符。"
         );
         let names: Vec<_> = if providers {
             self.profile
@@ -634,6 +681,8 @@ impl State {
 
     fn edit_source(&mut self, index: Option<usize>) {
         self.original = index;
+        self.confirm_delete = false;
+        self.nodes_search = TextEdit::new("");
         self.draft_source = index
             .and_then(|i| self.profile.providers.get(i))
             .cloned()
@@ -926,7 +975,7 @@ fn launch() -> Result<()> {
     }
     let _instance = windows::instance(CHANNEL, elevated_start)?;
     let root = Profile::root(CHANNEL)?;
-    let profile = Profile::load(&root)?;
+    let (profile, changes) = Profile::load_with_changes(&root)?;
     rune::set_app_icon_resource(1);
     let app = App::new(AppSpec {
         min_size: Some((840.0, 560.0)),
@@ -997,6 +1046,9 @@ fn launch() -> Result<()> {
         handle.update(move |s, tx| {
             s.profile = profile;
             s.root = root;
+            if !changes.is_empty() {
+                s.note(format!("已整理旧配置（{}）。重复应用优先保留启用项中最后添加的设置，首次保存会备份原文件。", changes.join("、")));
+            }
             s.base_port = TextEdit::new(&s.profile.port.to_string());
             s.missing = download::missing(&s.profile);
             s.app = Some(app);
@@ -1055,7 +1107,7 @@ fn main() {
 
 fn print_status() -> Result<()> {
     let root = Profile::root(CHANNEL)?;
-    let profile = Profile::load(&root)?;
+    let (profile, changes) = Profile::load_with_changes(&root)?;
     println!(
         "{}",
         serde_json::json!({
@@ -1063,6 +1115,8 @@ fn print_status() -> Result<()> {
             "channel": CHANNEL,
             "profile_exists": root.join("profile.json").is_file(),
             "apps": profile.apps.len(),
+            "migrated_entries": changes.len(),
+            "wsl_apps": profile.apps.iter().filter(|app| app.wsl_distribution.is_some()).count(),
             "enabled_apps": profile.apps.iter().filter(|app| app.enabled).count(),
             "providers": profile.providers.len(),
             "rule_sets": profile.sets.len(),

@@ -59,6 +59,8 @@ pub struct App {
     #[serde(default)]
     pub members: Vec<String>,
     pub wsl_distribution: Option<String>,
+    #[serde(default)]
+    pub wsl_children: Vec<String>,
     #[serde(default = "enabled")]
     pub enabled: bool,
     #[serde(default)]
@@ -185,6 +187,7 @@ pub struct Route {
     pub port: u16,
     pub apps: Vec<String>,
     pub saved_targets: Vec<String>,
+    pub wsl_callers: Vec<(String, Vec<String>)>,
     patterns: Vec<String>,
     rules: Vec<String>,
 }
@@ -244,6 +247,13 @@ impl Plan {
                 continue;
             }
 
+            ensure!(
+                app.wsl_children.is_empty()
+                    || (app.wsl_distribution.is_none()
+                        && app.include_children
+                        && app.wsl_children.iter().all(|name| valid_wsl_name(name))),
+                "WSL 工具继承需要开启应用的子进程接管并选择有效的发行版"
+            );
             let (names, patterns) = if let Some(distro) = &app.wsl_distribution {
                 ensure!(
                     app.path.is_empty() && app.members.is_empty() && valid_wsl_name(distro),
@@ -260,6 +270,11 @@ impl Plan {
                 let mut patterns = Vec::new();
                 let mut group = HashSet::new();
                 for entry in std::iter::once(&app.path).chain(&app.members) {
+                    #[cfg(windows)]
+                    ensure!(
+                        !crate::wsl::launcher(entry),
+                        "请在应用中选择 WSL 发行版，或为调用方开启 WSL 工具继承"
+                    );
                     pattern(entry)?;
                     for path in crate::targets::resolve(entry)
                         .with_context(|| format!("无法定位应用 {entry}"))?
@@ -313,9 +328,16 @@ impl Plan {
                     node: app.node.clone(),
                     apps: vec![],
                     saved_targets: vec![],
+                    wsl_callers: vec![],
                     patterns: vec![],
                     rules,
                 });
+            }
+            // Sharing a listener must never grant another app WSL inheritance.
+            for distro in &app.wsl_children {
+                routes[index]
+                    .wsl_callers
+                    .push((distro.clone(), names.clone()));
             }
             routes[index].apps.extend(names);
             routes[index].patterns.extend(patterns);
@@ -465,6 +487,10 @@ impl Plan {
     }
 }
 
+#[cfg(windows)]
+pub use crate::wsl::valid_name as valid_wsl_name;
+
+#[cfg(not(windows))]
 pub fn valid_wsl_name(distro: &str) -> bool {
     !distro.is_empty()
         && distro.len() <= 128
