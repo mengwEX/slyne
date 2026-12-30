@@ -54,7 +54,11 @@ pub struct App {
     pub node: Option<String>,
     #[serde(default = "enabled")]
     pub include_children: bool,
+    #[serde(default)]
     pub path: String,
+    #[serde(default)]
+    pub members: Vec<String>,
+    pub wsl_distribution: Option<String>,
     #[serde(default = "enabled")]
     pub enabled: bool,
     #[serde(default)]
@@ -180,8 +184,15 @@ pub struct Route {
     pub node: Option<String>,
     pub port: u16,
     pub apps: Vec<String>,
+    pub saved_targets: Vec<String>,
     patterns: Vec<String>,
     rules: Vec<String>,
+}
+
+impl Route {
+    pub fn filter_targets(&self) -> usize {
+        self.patterns.len()
+    }
 }
 
 #[derive(Debug)]
@@ -233,29 +244,59 @@ impl Plan {
                 continue;
             }
 
-            let pat = pattern(&app.path)?;
-            ensure!(
-                seen.insert(if pat.starts_with('/') {
-                    pat.clone()
-                } else {
-                    pat.to_lowercase()
-                }),
-                "同一应用只能启用一次"
-            );
-            ensure!(
-                !app.path
-                    .replace('/', "\\")
-                    .eq_ignore_ascii_case(&s.core.to_string_lossy().replace('/', "\\"))
-                    && !app
-                        .path
-                        .replace('/', "\\")
-                        .eq_ignore_ascii_case(&s.proxifyre.to_string_lossy().replace('/', "\\")),
-                "不能将代理内核加入接管列表"
-            );
+            let (names, patterns) = if let Some(distro) = &app.wsl_distribution {
+                ensure!(
+                    app.path.is_empty() && app.members.is_empty() && valid_wsl_name(distro),
+                    "WSL 发行版名称无效，或混入了 Windows 可执行文件"
+                );
+                let name = wsl_target(distro);
+                ensure!(
+                    seen.insert(name.to_lowercase()),
+                    "同一 WSL 发行版只能启用一次"
+                );
+                (vec![name], vec![])
+            } else {
+                let mut names = Vec::new();
+                let mut patterns = Vec::new();
+                let mut group = HashSet::new();
+                for entry in std::iter::once(&app.path).chain(&app.members) {
+                    pattern(entry)?;
+                    for path in crate::targets::resolve(entry)
+                        .with_context(|| format!("无法定位应用 {entry}"))?
+                    {
+                        let pat = pattern(&path)?;
+                        let key = if pat.starts_with('/') {
+                            pat.clone()
+                        } else {
+                            pat.to_lowercase()
+                        };
+                        if !group.insert(key.clone()) {
+                            continue;
+                        }
+                        ensure!(seen.insert(key), "同一可执行文件不能启用在多个应用组中");
+                        ensure!(
+                            [s.core.as_os_str(), s.proxifyre.as_os_str()]
+                                .iter()
+                                .all(|exe| {
+                                    !path.replace('/', "\\").eq_ignore_ascii_case(
+                                        &exe.to_string_lossy().replace('/', "\\"),
+                                    )
+                                }),
+                            "不能将代理内核加入接管列表"
+                        );
+                        names.push(path);
+                        patterns.push(pat);
+                    }
+                }
+                (names, patterns)
+            };
+            let capture = !patterns.is_empty();
+            let include_children = capture && app.include_children;
             let index = routes
                 .iter()
                 .position(|r| {
-                    r.include_children == app.include_children
+                    (r.filter_targets() > 0) == capture
+                        && r.include_children == include_children
                         && r.provider == provider
                         && r.node == app.node
                         && r.rules == rules
@@ -266,43 +307,59 @@ impl Plan {
                     bail!("端口不足，请降低起始端口");
                 };
                 routes.push(Route {
-                    include_children: app.include_children,
+                    include_children,
                     port,
                     provider,
                     node: app.node.clone(),
                     apps: vec![],
+                    saved_targets: vec![],
                     patterns: vec![],
                     rules,
                 });
             }
-            routes[index].apps.push(app.path.clone());
-            routes[index].patterns.push(pat);
+            routes[index].apps.extend(names);
+            routes[index].patterns.extend(patterns);
+            routes[index].saved_targets.push(
+                app.wsl_distribution
+                    .as_deref()
+                    .map_or_else(|| app.path.clone(), wsl_target),
+            );
         }
         ensure!(!routes.is_empty(), "请先添加并启用至少一个应用");
         Ok(Self(routes))
     }
 
     pub fn port_for(&self, path: &str) -> Result<u16> {
-        let key = pattern(path)?;
+        let keys = crate::targets::resolve(path)?
+            .iter()
+            .map(|p| pattern(p))
+            .collect::<Result<Vec<_>>>()?;
         self.0
             .iter()
             .find(|r| {
                 r.patterns.iter().any(|p| {
-                    if p.starts_with('/') {
-                        p == &key
-                    } else {
-                        p.to_lowercase() == key.to_lowercase()
-                    }
+                    keys.iter().any(|key| {
+                        if p.starts_with('/') {
+                            p == key
+                        } else {
+                            p.to_lowercase() == key.to_lowercase()
+                        }
+                    })
                 })
             })
             .map(|r| r.port)
             .ok_or_else(|| anyhow::anyhow!("该应用没有启用"))
     }
 
+    pub fn requires_filter(&self) -> bool {
+        self.0.iter().any(|r| r.filter_targets() > 0)
+    }
+
     pub fn redirector(&self) -> serde_json::Value {
         let proxies: Vec<_> = self
             .0
             .iter()
+            .filter(|r| r.filter_targets() > 0)
             .map(|r| {
                 serde_json::json!({
                     "appNames":r.patterns, "socks5ProxyEndpoint":format!("127.0.0.1:{}", r.port),
@@ -345,17 +402,17 @@ impl Plan {
             let mut node = nodes.get(pos).context("节点序号超出可用节点范围")?.clone();
             let target = format!("provider-{}-{pos}", r.provider);
             targets.push(target.clone());
-            if selected.contains_key(&target) {
-                continue;
-            }
             node["name"] = Value::from(target.clone());
-            if !local {
+            if !local && r.filter_targets() > 0 {
                 ensure!(
                     node["type"] != "http"
                         && node["udp"].as_bool() != Some(false)
                         && (node["type"] != "socks5" || node["udp"].as_bool() == Some(true)),
                     "自动接管需要支持 UDP 的节点。请更换节点或使用轻量模式"
                 );
+            }
+            if selected.contains_key(&target) {
+                continue;
             }
             if matches!(
                 node["server"].as_str(),
@@ -406,4 +463,16 @@ impl Plan {
         }
         Ok((serde_yaml_ng::to_string(&cfg)?, count, skipped))
     }
+}
+
+pub fn valid_wsl_name(distro: &str) -> bool {
+    !distro.is_empty()
+        && distro.len() <= 128
+        && distro.trim() == distro
+        && !distro.starts_with('-')
+        && !distro.chars().any(char::is_control)
+}
+
+pub fn wsl_target(distro: &str) -> String {
+    format!("wsl:{distro}")
 }

@@ -1,8 +1,19 @@
 mod config;
+#[cfg(windows)]
+mod desktop_cli;
 mod import;
 mod nodes;
+#[cfg(windows)]
+mod probe;
+#[cfg(windows)]
+mod profile;
 mod runtime;
+#[cfg(windows)]
+mod session;
+mod targets;
 mod vault;
+#[cfg(windows)]
+mod wsl;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -11,7 +22,7 @@ use serde_json::json;
 use std::{
     io::Write,
     net::{Ipv4Addr, SocketAddrV4, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
@@ -27,6 +38,9 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Read and manage the Windows desktop profile and its proxy session.
+    #[cfg(windows)]
+    Desktop(desktop_cli::Desktop),
     #[cfg(windows)]
     #[command(hide = true)]
     FilterHost {
@@ -62,6 +76,9 @@ enum Cmd {
         /// Emit readiness as JSON. Stop on stdin EOF or newline.
         #[arg(long)]
         stdio: bool,
+        #[cfg(windows)]
+        #[arg(long, hide = true, value_enum)]
+        desktop_session: Option<desktop_cli::Channel>,
     },
     /// Start an enabled executable with its own proxy environment.
     Exec {
@@ -72,6 +89,17 @@ enum Cmd {
 
 fn main() {
     let args = Args::parse();
+    #[cfg(windows)]
+    if let Cmd::Desktop(desktop) = args.cmd {
+        if let Err(error) = desktop_cli::execute(desktop) {
+            println!(
+                "{}",
+                json!({"schema":1,"ok":false,"error":format!("{error:#}")})
+            );
+            std::process::exit(1);
+        }
+        return;
+    }
     let json = matches!(
         args.cmd,
         Cmd::Check { json: true, .. }
@@ -135,6 +163,15 @@ fn execute(args: Args) -> Result<()> {
         |p| TcpStream::connect_timeout(&addr(p).into(), Duration::from_millis(250)).is_ok();
     let ports: Vec<_> = plan.0.iter().map(|r| r.port).collect();
     let count: usize = plan.0.iter().map(|r| r.apps.len()).sum();
+    let session: Option<PathBuf> = None;
+    #[cfg(windows)]
+    let session = match &args.cmd {
+        Cmd::Run {
+            desktop_session: Some(channel),
+            ..
+        } => Some(channel.root()?),
+        _ => session,
+    };
     let (local, check, json, stdio) = match args.cmd {
         Cmd::Plan => {
             println!(
@@ -183,14 +220,29 @@ fn execute(args: Args) -> Result<()> {
             std::process::exit(child.status().context("无法启动应用")?.code().unwrap_or(1));
         }
         Cmd::Check { local, json } => (local, true, json, false),
-        Cmd::Run { local, stdio } => (local, false, false, stdio),
+        Cmd::Run { local, stdio, .. } => (local, false, false, stdio),
         _ => unreachable!(),
     };
+    run_config(&s, &plan, local, check, json, stdio, session.as_deref())
+}
+
+fn run_config(
+    s: &Settings,
+    plan: &Plan,
+    local: bool,
+    check: bool,
+    json: bool,
+    stdio: bool,
+    session: Option<&Path>,
+) -> Result<()> {
+    let local = local || !plan.requires_filter();
     ensure!(
         check || local || cfg!(windows),
         "自动接管仅支持 Windows，请使用 --local"
     );
-    let (yaml, len, skipped) = plan.mihomo(&s, local)?;
+    let (yaml, len, skipped) = plan.mihomo(s, local)?;
+    let ports: Vec<_> = plan.0.iter().map(|r| r.port).collect();
+    let count: usize = plan.0.iter().map(|r| r.apps.len()).sum();
     let dir = tempfile::Builder::new().prefix("slyne-").tempdir()?;
     let cfg = dir.path().join("slyne.yaml");
     std::fs::write(&cfg, yaml)?;
@@ -209,7 +261,7 @@ fn execute(args: Args) -> Result<()> {
         "Mihomo 拒绝此配置，请检查内核版本和所选节点协议"
     );
     let report = json!({"schema":2,"ok":true,"nodes":len,"skipped":skipped,"apps":count,
-        "mode":if local{"local"}else{"apps"},"ports":ports,"listeners":plan.0.iter().map(|r|json!({"port":r.port,"apps":r.apps})).collect::<Vec<_>>()});
+        "mode":if local{"local"}else{"apps"},"ports":ports,"listeners":plan.0.iter().map(|r|json!({"port":r.port,"apps":r.apps,"saved_targets":r.saved_targets})).collect::<Vec<_>>()});
     if check {
         if json {
             println!("{report}");
@@ -218,5 +270,5 @@ fn execute(args: Args) -> Result<()> {
         }
         return Ok(());
     }
-    runtime::run(&s, &plan, core, dir.path(), local, stdio, report)
+    runtime::run(s, plan, core, dir.path(), local, stdio, report, session)
 }

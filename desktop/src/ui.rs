@@ -270,6 +270,8 @@ fn apps(s: &State) -> El {
     let count = s.profile.apps.iter().filter(|a| a.enabled).count();
     let mode = if s.profile.local {
         "轻量模式"
+    } else if count > 0 && !s.profile.requires_filter() {
+        "WSL 命令代理"
     } else {
         "按应用接管"
     };
@@ -304,11 +306,22 @@ fn apps(s: &State) -> El {
             |s, _| s.stop(true),
         ));
     }
+    top = top.child(button(
+        "sync",
+        "加载 CLI 更改",
+        false,
+        !s.busy,
+        |s, _| match s.sync_profile() {
+            Ok(true) => s.note("已加载配置变更。运行中的代理可点击「应用更改」。"),
+            Ok(false) => s.note("桌面已使用最新配置。"),
+            Err(error) => s.note(error.to_string()),
+        },
+    ));
     let mut list = card().child(
         row()
             .w_full()
             .center_y()
-            .child(heading("应用列表"))
+            .child(heading("应用组"))
             .child(el().grow(1.))
             .child(button("new-app", "添加应用", true, !s.busy, |s, _| {
                 s.select_app()
@@ -335,17 +348,20 @@ fn apps(s: &State) -> El {
                     .as_deref()
             })
             .unwrap_or("默认");
-        let detail = format!(
-            "{} / {} / {}{}",
-            app.provider,
-            node,
-            mode,
-            if app.include_children {
-                " / 含子进程"
-            } else {
-                ""
-            }
-        );
+        let target = if app.wsl_distribution.is_some() {
+            "WSL 命令代理".to_owned()
+        } else {
+            format!(
+                "{} 个 EXE{}",
+                1 + app.members.len(),
+                if app.include_children {
+                    " + 子进程"
+                } else {
+                    ""
+                }
+            )
+        };
+        let detail = format!("{} / {} / {} / {}", app.provider, node, mode, target);
         let line = row()
             .key(format!("app-{index}"))
             .center_y()
@@ -378,23 +394,51 @@ fn apps(s: &State) -> El {
                 s.show_result(result);
             },
         ));
-        if s.profile.local
+        if app.enabled
             && s.ready
             && !s.pending
-            && !windows::admin()
-            && let Some(&port) = s.ports.get(&app.path)
+            && let Some(&port) = s.ports.get(&app.target())
         {
-            let path = app.path.clone();
             line = line.child(button(
-                format!("launch-{index}"),
-                "启动应用",
+                format!("probe-{index}"),
+                "验证连接",
                 false,
-                true,
+                !s.busy,
                 move |s, _| {
-                    let result = engine::launch(&path, port, &s.root);
-                    s.show_result(result);
+                    s.probe_connection(port);
                 },
             ));
+            if let Some(distro) = &app.wsl_distribution {
+                let distro = distro.clone();
+                line = line.child(button(
+                    format!("copy-wsl-{index}"),
+                    "复制 WSL 命令",
+                    false,
+                    !s.busy,
+                    move |s, tx| {
+                        let live = if STABLE { "" } else { " --dev" };
+                        tx.copy(format!(
+                            "slyne desktop{live} wsl-exec '{}' -- bash",
+                            distro.replace('\'', "''")
+                        ));
+                        s.note(
+                            "已复制命令。在 PowerShell 运行后，代理仅传给该 Bash 会话及其子进程。",
+                        );
+                    },
+                ));
+            } else if s.profile.local && !windows::admin() && Path::new(&app.path).is_file() {
+                let path = app.path.clone();
+                line = line.child(button(
+                    format!("launch-{index}"),
+                    "启动应用",
+                    false,
+                    !s.busy,
+                    move |s, _| {
+                        let result = engine::launch(&path, port, &s.root);
+                        s.show_result(result);
+                    },
+                ));
+            }
         }
         list = list.child(line.child(button(
             format!("edit-{index}"),
@@ -461,22 +505,41 @@ fn app_picker(s: &State) -> El {
                 )),
         );
     }
-    col()
+    let mut page = col()
         .w_full()
         .gap(13.)
         .child(header(
             "添加应用",
-            "从运行中的程序选择，也可以直接选择 EXE 文件。",
+            "选择正在运行的程序、多个 EXE，或一个 WSL 发行版。",
             Some(button(
                 "browse-app",
-                "选择 EXE 文件",
+                "选择一个或多个 EXE",
                 true,
                 !s.busy,
-                |s, tx| s.choose_file(tx, FileFor::App),
+                |s, tx| s.choose_members(tx, false),
             )),
         ))
-        .child(list)
-        .child(cancel(s))
+        .child(cancel(s));
+    if !s.distros.is_empty() {
+        let mut distros = card()
+            .child(heading("WSL 发行版"))
+            .child(small("通过 Windows 的回环代理为 Linux 命令联网。"));
+        for (i, distro) in s.distros.iter().enumerate() {
+            let name = distro.clone();
+            distros = distros.child(button(
+                format!("distro-{i}"),
+                distro,
+                false,
+                !s.busy,
+                move |s, _| {
+                    let result = s.choose_distro(&name);
+                    s.show_result(result);
+                },
+            ));
+        }
+        page = page.child(distros);
+    }
+    page.child(list)
 }
 
 fn cancel(s: &State) -> El {
@@ -554,13 +617,10 @@ fn app_editor(s: &State) -> El {
                 .max_h(320.)
                 .child(nodes.scroll(ScrollSpec::default())),
         );
-    let mut actions = row().gap(9.).center_y().child(button(
-        "save-app",
-        "保存应用",
-        true,
-        !s.busy,
-        |s, _| s.save_app(),
-    ));
+    let save = button("save-app", "保存应用组", true, !s.busy, |s, _| {
+        s.save_app()
+    });
+    let mut actions = row().gap(9.).center_y().child(cancel(s)).child(save);
     if let Some(index) = s.original {
         actions = actions.child(button(
             "remove-app",
@@ -578,27 +638,79 @@ fn app_editor(s: &State) -> El {
             },
         ));
     }
-    col()
-        .w_full()
-        .gap(13.)
-        .child(header(
-            s.draft_app.label(),
-            &s.draft_app.path,
-            Some(cancel(s)),
-        ))
-        .child(button(
+    let mut targets = card().child(heading("接管目标")).child(field(
+        "app-name",
+        "应用组名称",
+        &s.label,
+        false,
+        |s| &mut s.label,
+    ));
+    if let Some(distro) = &s.draft_app.wsl_distribution {
+        targets = targets
+            .child(small(format!("WSL · {distro}")))
+            .child(small("代理仅传给通过 Slyne 启动的命令及其子进程。"));
+        if s.original
+            .is_some_and(|i| s.profile.apps[i].wsl_distribution.is_none())
+        {
+            targets = targets.child(small("保存后，这个发行版入口会替换旧的 wsl.exe 规则。"));
+        }
+    } else {
+        targets = targets.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(heading("可执行文件"))
+                .child(el().grow(1.))
+                .child(button(
+                    "more-apps",
+                    "添加其他 EXE",
+                    false,
+                    !s.busy,
+                    |s, tx| s.choose_members(tx, true),
+                )),
+        );
+        targets = targets.child(small(&s.draft_app.path));
+        for (i, file) in s.draft_app.members.iter().enumerate() {
+            targets = targets.child(
+                row()
+                    .w_full()
+                    .gap(9.)
+                    .center_y()
+                    .child(small(file).grow(1.))
+                    .child(button(
+                        format!("remove-member-{i}"),
+                        "移除",
+                        false,
+                        !s.busy,
+                        move |s, _| {
+                            s.draft_app.members.remove(i);
+                        },
+                    )),
+            );
+        }
+        targets = targets.child(button(
             "children",
             if s.draft_app.include_children {
                 "已包含子进程和工具"
             } else {
-                "仅接管此应用"
+                "仅接管所选 EXE"
             },
             s.draft_app.include_children,
             !s.busy,
             |s, _| s.draft_app.include_children = !s.draft_app.include_children,
+        ));
+    }
+    col()
+        .w_full()
+        .gap(13.)
+        .child(header(
+            "编辑应用组",
+            "组内的目标共用代理商、节点和规则集。",
+            Some(actions),
         ))
+        .child(targets)
         .child(sections)
-        .child(actions)
 }
 
 fn library(s: &State, providers: bool) -> El {
@@ -1086,7 +1198,7 @@ fn setup(s: &State) -> El {
         .child(small(if s.profile.local {
             "应用通过分配的本地端口主动连接，不需要驱动。"
         } else {
-            "启动时请求 Windows 管理员授权，确认后继续接管。"
+            "接管 Windows 应用时会请求管理员授权。"
         }))
         .child(
             row()

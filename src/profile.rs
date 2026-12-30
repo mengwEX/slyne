@@ -4,16 +4,17 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
-pub const STABLE: bool = cfg!(feature = "stable");
-pub const CHANNEL: &str = if STABLE { "Slyne" } else { "Slyne.Dev" };
-
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppRule {
+    pub name: String,
     pub path: String,
+    pub members: Vec<String>,
+    pub wsl_distribution: Option<String>,
     pub provider: String,
     pub node: Option<String>,
     pub rule_set: Option<String>,
@@ -24,7 +25,10 @@ pub struct AppRule {
 impl Default for AppRule {
     fn default() -> Self {
         Self {
+            name: String::new(),
             path: String::new(),
+            members: vec![],
+            wsl_distribution: None,
             provider: String::new(),
             node: None,
             rule_set: None,
@@ -36,14 +40,40 @@ impl Default for AppRule {
 
 impl AppRule {
     pub fn label(&self) -> &str {
+        if !self.name.is_empty() {
+            return &self.name;
+        }
+        if let Some(distro) = &self.wsl_distribution {
+            return distro;
+        }
         Path::new(&self.path)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or(&self.path)
     }
+
+    pub fn target(&self) -> String {
+        self.wsl_distribution
+            .as_ref()
+            .map_or_else(|| self.path.clone(), |name| format!("wsl:{name}"))
+    }
+
+    pub fn engine_entry(&self) -> Value {
+        json!({
+            "path": self.path, "members": self.members, "wsl_distribution": self.wsl_distribution,
+            "provider": self.provider, "node": self.node, "rule_set": self.rule_set,
+            "enabled": self.enabled, "include_children": self.include_children,
+        })
+    }
+
+    pub fn contains(&self, path: &str) -> bool {
+        std::iter::once(&self.path)
+            .chain(&self.members)
+            .any(|p| p.eq_ignore_ascii_case(path))
+    }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuleSet {
     pub name: String,
@@ -52,7 +82,7 @@ pub struct RuleSet {
     pub fallback: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Provider {
     pub name: String,
@@ -104,7 +134,7 @@ impl Provider {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Profile {
     pub apps: Vec<AppRule>,
@@ -129,30 +159,48 @@ impl Default for Profile {
             core: bin.join("engines").join("mihomo.exe"),
             filter: bin.join("engines").join("ProxiFyre").join("ProxiFyre.exe"),
             local: false,
-            port: if STABLE { 17891 } else { 18891 },
+            port: 17891,
         }
     }
 }
 
 impl Profile {
-    pub fn root() -> Result<PathBuf> {
+    pub fn root(channel: &str) -> Result<PathBuf> {
         Ok(PathBuf::from(
             std::env::var_os("LOCALAPPDATA").context("无法找到 Windows 用户配置目录")?,
         )
-        .join(CHANNEL))
+        .join(channel))
     }
 
     pub fn load(root: &Path) -> Result<Self> {
         match fs::read_to_string(root.join("profile.json")) {
             Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}'))
                 .context("配置无法读取。原文件已保留。"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                port: if root.ends_with("Slyne.Dev") {
+                    18891
+                } else {
+                    17891
+                },
+                ..Self::default()
+            }),
             Err(e) => Err(e.into()),
         }
     }
 
-    pub fn save(&self, root: &Path) -> Result<()> {
+    pub fn save_checked(&self, root: &Path, before: &Self) -> Result<()> {
         fs::create_dir_all(root)?;
+        let _lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(root.join(".profile.lock"))
+            .context("配置正在写入，请稍后重试")?;
+        ensure!(
+            &Self::load(root)? == before,
+            "配置已被另一个进程修改，请重新加载"
+        );
         let mut out = tempfile::NamedTempFile::new_in(root)?;
         serde_json::to_writer(out.as_file_mut(), self)?;
         out.as_file_mut().flush()?;
@@ -162,10 +210,19 @@ impl Profile {
 
     pub fn engine_json(&self) -> Value {
         json!({
-            "core": self.core, "proxifyre": self.filter, "port": self.port, "apps": self.apps,
+            "core": self.core, "proxifyre": self.filter, "port": self.port,
+            "apps": self.apps.iter().map(AppRule::engine_entry).collect::<Vec<_>>(),
             "rule_sets": self.sets,
             "providers": self.providers.iter().enumerate().map(|(i, p)| p.config(i)).collect::<Vec<_>>(),
         })
+    }
+
+    pub fn requires_filter(&self) -> bool {
+        !self.local
+            && self
+                .apps
+                .iter()
+                .any(|app| app.enabled && app.wsl_distribution.is_none())
     }
 }
 

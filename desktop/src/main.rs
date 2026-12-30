@@ -2,16 +2,23 @@
 
 mod download;
 mod engine;
+#[path = "../../src/probe.rs"]
+mod probe;
+#[path = "../../src/profile.rs"]
 mod profile;
 mod ui;
 #[path = "../../src/vault.rs"]
 #[allow(dead_code)]
 mod vault;
 mod windows;
+#[path = "../../src/wsl.rs"]
+mod wsl;
 
 use anyhow::{Context, Result, ensure};
 use engine::Event;
-use profile::{AppRule, CHANNEL, Profile, Provider, RuleSet, STABLE};
+use profile::{AppRule, Profile, Provider, RuleSet};
+const STABLE: bool = cfg!(feature = "stable");
+const CHANNEL: &str = if STABLE { "Slyne" } else { "Slyne.Dev" };
 use rune::{
     App, AppHandle, AppSpec, CloseResponse, FileDialogOptions, SecretInput, TextEdit, Tray,
     TrayEvent, TrayIcon, TrayItem, TraySpec, Tx,
@@ -65,6 +72,7 @@ struct State {
     fallback_direct: bool,
     search: TextEdit,
     inventory: Vec<String>,
+    distros: Vec<String>,
     base_port: TextEdit,
     missing: Vec<&'static str>,
     busy: bool,
@@ -74,7 +82,6 @@ struct State {
     pending: bool,
     resume: bool,
     stop: Option<ChildStdin>,
-    filter_guard: Option<windows::Handle>,
     ports: HashMap<String, u16>,
     app: Option<AppHandle<Self>>,
     checking_update: bool,
@@ -104,6 +111,7 @@ impl Default for State {
             fallback_direct: false,
             search: TextEdit::new(""),
             inventory: vec![],
+            distros: vec![],
             base_port: TextEdit::new(""),
             missing: vec![],
             busy: false,
@@ -113,7 +121,6 @@ impl Default for State {
             pending: false,
             resume: false,
             stop: None,
-            filter_guard: None,
             ports: HashMap::new(),
             app: None,
             checking_update: false,
@@ -141,7 +148,10 @@ impl State {
     }
 
     fn persist(&mut self, next: Profile) -> Result<()> {
-        next.save(&self.root)?;
+        if let Err(error) = next.save_checked(&self.root, &self.profile) {
+            let _ = self.sync_profile();
+            return Err(error);
+        }
         self.profile = next;
         if self.stop.is_some() {
             self.pending = true;
@@ -150,6 +160,19 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    fn sync_profile(&mut self) -> Result<bool> {
+        let saved = Profile::load(&self.root)?;
+        if saved == self.profile {
+            return Ok(false);
+        }
+        self.profile = saved;
+        self.base_port = TextEdit::new(&self.profile.port.to_string());
+        self.editing = Editing::None;
+        self.missing = download::missing(&self.profile);
+        self.pending = self.stop.is_some();
+        Ok(true)
     }
 
     fn show_result(&mut self, result: Result<()>) {
@@ -192,12 +215,13 @@ impl State {
         if self.root.as_os_str().is_empty() || self.busy || self.stopping || self.stop.is_some() {
             return Ok(());
         }
+        self.sync_profile()?;
         ensure!(
             self.profile.apps.iter().any(|a| a.enabled),
             "请先添加并启用一个应用。"
         );
         self.missing = download::missing(&self.profile);
-        if !self.missing.is_empty() || (!self.profile.local && self.driver_restart) {
+        if !self.missing.is_empty() || (self.profile.requires_filter() && self.driver_restart) {
             self.page(Page::Setup);
             self.note(if self.driver_restart {
                 "驱动已安装，重启 Windows 后可启动接管。".to_owned()
@@ -206,7 +230,7 @@ impl State {
             });
             return Ok(());
         }
-        if !self.profile.local && !windows::admin() {
+        if self.profile.requires_filter() && !windows::admin() {
             windows::shell(
                 std::env::current_exe()?,
                 &format!("--start-as-admin {}", windows::user_sid()?),
@@ -217,19 +241,10 @@ impl State {
             tx.quit();
             return Ok(());
         }
-        let guard = if self.profile.local {
-            None
-        } else {
-            Some(
-                windows::instance("Slyne.PacketFilter", false)
-                    .context("另一个 Slyne 实例正在使用过滤器")?,
-            )
-        };
         let handle = self.app.clone().context("界面正在初始化")?;
         self.stop = Some(engine::start(&self.profile, move |event| {
             handle.update(move |s, tx| s.engine_event(event, tx));
         })?);
-        self.filter_guard = guard;
         self.note("正在启动代理…");
         Ok(())
     }
@@ -241,14 +256,18 @@ impl State {
                 self.ports = r
                     .listeners
                     .into_iter()
-                    .flat_map(|l| l.apps.into_iter().map(move |p| (p, l.port)))
+                    .flat_map(|l| {
+                        l.apps
+                            .into_iter()
+                            .chain(l.saved_targets)
+                            .map(move |p| (p, l.port))
+                    })
                     .collect();
                 self.message.clear();
             }
             Event::Ready(_) => {}
             Event::Ended(result) => {
                 drop(self.stop.take());
-                drop(self.filter_guard.take());
                 self.ready = false;
                 self.pending = false;
                 self.ports.clear();
@@ -308,6 +327,84 @@ impl State {
         );
     }
 
+    fn choose_members(&mut self, tx: &mut Tx, append: bool) {
+        tx.open_files(
+            FileDialogOptions {
+                title: "选择同一应用组的可执行文件".into(),
+                ..Default::default()
+            }
+            .add_to_recent(false),
+            move |s: &mut Self, answer, _| {
+                let result = match answer {
+                    Ok(Some(files)) if !files.is_empty() => s.accept_members(files, append),
+                    Ok(_) => Ok(()),
+                    Err(_) => Err(anyhow::anyhow!("无法打开文件选择窗口")),
+                };
+                s.show_result(result);
+            },
+        );
+    }
+
+    fn executable(path: &Path) -> Result<String> {
+        ensure!(
+            path.is_absolute() && path.is_file(),
+            "请选择本机已有的文件。"
+        );
+        let full = path.to_str().context("无法读取应用路径")?.to_owned();
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        ensure!(
+            !["wsl.exe", "wslhost.exe", "wslservice.exe", "vmmemwsl.exe"].contains(&name.as_str()),
+            "请添加 WSL 发行版，Windows 启动器不能代表 Linux 进程。"
+        );
+        ensure!(
+            name.ends_with(".exe")
+                && ![
+                    "slyne.exe",
+                    "slyne.desktop.exe",
+                    "slyne-desktop.exe",
+                    "proxifyre.exe",
+                    "svchost.exe"
+                ]
+                .contains(&name.as_str())
+                && !name.starts_with("mihomo")
+                && !full.starts_with(r"\\"),
+            "请选择可单独接管的本机 EXE。"
+        );
+        Ok(full)
+    }
+
+    fn accept_members(&mut self, files: Vec<PathBuf>, append: bool) -> Result<()> {
+        let mut paths = files
+            .iter()
+            .map(|file| Self::executable(file))
+            .collect::<Result<Vec<_>>>()?;
+        for path in &paths {
+            ensure!(
+                !self
+                    .profile
+                    .apps
+                    .iter()
+                    .enumerate()
+                    .any(|(i, app)| (Some(i) != self.original || !append) && app.contains(path)),
+                "所选 EXE 已在另一个应用组中。"
+            );
+        }
+        if !append {
+            let first = paths.remove(0);
+            self.accept_file(first.into(), FileFor::App)?;
+        }
+        for path in paths {
+            if !self.draft_app.contains(&path) {
+                self.draft_app.members.push(path);
+            }
+        }
+        Ok(())
+    }
+
     fn accept_file(&mut self, path: PathBuf, action: FileFor) -> Result<()> {
         ensure!(
             path.is_absolute() && path.is_file(),
@@ -322,31 +419,9 @@ impl State {
         }
         match action {
             FileFor::App => {
-                let full = path.to_str().context("无法读取应用路径")?.to_owned();
-                let name = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
+                let full = Self::executable(&path)?;
                 ensure!(
-                    ![
-                        "slyne.exe",
-                        "slyne.desktop.exe",
-                        "slyne-desktop.exe",
-                        "proxifyre.exe",
-                        "svchost.exe"
-                    ]
-                    .contains(&name.as_str())
-                        && !name.starts_with("mihomo")
-                        && !full.starts_with(r"\\"),
-                    "请选择可单独接管的本机应用。"
-                );
-                ensure!(
-                    !self
-                        .profile
-                        .apps
-                        .iter()
-                        .any(|a| a.path.eq_ignore_ascii_case(&full)),
+                    !self.profile.apps.iter().any(|a| a.contains(&full)),
                     "该应用已在列表中。"
                 );
                 let first = self.profile.providers.first().context("请先添加代理商。")?;
@@ -356,6 +431,7 @@ impl State {
                     node: first.default.clone(),
                     ..Default::default()
                 };
+                self.label = TextEdit::new(self.draft_app.label());
                 self.editing = Editing::App;
                 self.original = None;
             }
@@ -386,8 +462,44 @@ impl State {
     fn edit_app(&mut self, index: usize) {
         self.original = Some(index);
         self.draft_app = self.profile.apps[index].clone();
+        self.label = TextEdit::new(self.draft_app.label());
         self.editing = Editing::App;
         self.message.clear();
+    }
+
+    fn choose_distro(&mut self, distro: &str) -> Result<()> {
+        ensure!(
+            !self.profile.apps.iter().any(|a| a
+                .wsl_distribution
+                .as_ref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(distro))),
+            "这个 WSL 发行版已添加。"
+        );
+        let first = self.profile.providers.first().context("请先添加代理商。")?;
+        let legacy = self.profile.apps.iter().position(|app| {
+            app.members.is_empty()
+                && app.wsl_distribution.is_none()
+                && Path::new(&app.path)
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("wsl.exe"))
+        });
+        let routing = legacy
+            .map(|i| self.profile.apps[i].clone())
+            .unwrap_or_else(|| AppRule {
+                provider: first.name.clone(),
+                ..Default::default()
+            });
+        self.draft_app = AppRule {
+            name: distro.into(),
+            path: String::new(),
+            wsl_distribution: Some(distro.into()),
+            include_children: false,
+            ..routing
+        };
+        self.label = TextEdit::new(distro);
+        self.editing = Editing::App;
+        self.original = legacy;
+        Ok(())
     }
 
     fn select_app(&mut self) {
@@ -400,15 +512,22 @@ impl State {
         self.editing = Editing::PickApp;
         self.job(
             "正在读取运行中的应用…",
-            windows::running,
-            |s, list, _| {
+            || Ok((windows::running()?, wsl::distros().unwrap_or_default())),
+            |s, (list, distros), _| {
                 s.inventory = list;
+                s.distros = distros;
                 Ok(())
             },
         );
     }
 
     fn save_app(&mut self) {
+        let name = self.label.text.trim();
+        if name.is_empty() || name.chars().count() > 48 || name.chars().any(char::is_control) {
+            self.note("应用组名称须为 1 至 48 个有效字符。");
+            return;
+        }
+        self.draft_app.name = name.to_owned();
         let mut next = self.profile.clone();
         if let Some(i) = self.original {
             next.apps[i] = self.draft_app.clone();
@@ -420,6 +539,14 @@ impl State {
             self.editing = Editing::None;
         }
         self.show_result(result);
+    }
+
+    fn probe_connection(&mut self, port: u16) {
+        self.job("正在通过 Slyne 的端口连接 OpenAI API…",
+            move || probe::openai(port), move |s, (http, ms), _| {
+                s.note(format!("Slyne 端口 {port} 可访问 OpenAI API（HTTP {http}，{ms} ms）。此检查验证节点连接。"));
+                Ok(())
+            });
     }
 
     fn edit_rule(&mut self, index: Option<usize>) {
@@ -604,7 +731,8 @@ impl State {
         }
         let root = self.root.clone();
         let need_core = !self.profile.core.is_file();
-        let need_filter = !self.profile.local && !download::has_filter(&self.profile.filter);
+        let need_filter =
+            self.profile.requires_filter() && !download::has_filter(&self.profile.filter);
         self.job(
             "正在从官方发布下载并校验内核…",
             move || {
@@ -711,7 +839,7 @@ fn launch() -> Result<()> {
         );
     }
     let _instance = windows::instance(CHANNEL, elevated_start)?;
-    let root = Profile::root()?;
+    let root = Profile::root(CHANNEL)?;
     let profile = Profile::load(&root)?;
     rune::set_app_icon_resource(1);
     let app = App::new(AppSpec {
@@ -840,7 +968,7 @@ fn main() {
 }
 
 fn print_status() -> Result<()> {
-    let root = Profile::root()?;
+    let root = Profile::root(CHANNEL)?;
     let profile = Profile::load(&root)?;
     println!(
         "{}",

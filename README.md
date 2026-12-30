@@ -23,7 +23,7 @@ Slyne 是按应用管理代理的 Windows 桌面工具。选择应用、代理�
 
 1. 打开 `Slyne.Desktop.exe`，进入 **代理商 → 添加代理商**。粘贴服务商的 HTTPS 订阅链接，点击 **读取并保存订阅**。名称留空时使用链接的主机名。保存后可在编辑页选择默认节点。也可选择本地文件，或手动填写 SOCKS5 地址。
 2. 常规应用直接使用 **应用全局**。如需分流，在 **规则集** 新建一份，例如「浏览器」。填入要代理或直连的域名，每行一个，并为其余连接选择走代理或直连。规则集只决定连接的去向，不绑定代理商或节点。
-3. 在 **应用代理 → 添加应用** 选择正在运行的程序或浏览本地 EXE。按完整路径匹配，同名但位于其他目录的程序独立配置。选择代理商、节点、策略和是否包含子进程。可以从应用列表再次打开编辑页。
+3. 在 **应用代理 → 添加应用** 选择正在运行的程序，或者一次选择多个 EXE。同组 EXE 共用代理商、节点和规则集。普通 EXE 按完整路径匹配。Windows 商店应用按注册的软件包家族和包内相对路径定位，升级后的版本目录会在下次启动代理时重新解析。
 4. 在 **运行设置** 选择接入方式。点击 **下载并配置内核** 可从官方发布源下载并校验缺少的组件，已有有效路径会保留。使用按应用接管时，再安装缺少的 Windows Packet Filter 驱动或 Visual C++ x64 运行库。回到首页点击 **启动代理**。运行中修改配置时点 **应用更改** 重启会话。重启会中断现有代理连接，切换期间没有断网保护。停用所有应用会停止会话。
 5. 关闭窗口会保留托盘图标。双击图标恢复窗口，右键可停止代理或退出。打开应用选择面板时才枚举进程。平时不自动测速、刷新订阅或轮询连接列表。
 
@@ -50,6 +50,16 @@ Slyne/
 ### 进程树与网络边界
 
 例如 `Codex.exe → agent.exe → bash.exe → git.exe`，可识别的子孙进程继承 Codex 的配置。独立启动的 Bash 不会因为名称相同而被接管。显式指定的子应用优先使用自己的策略。应用把工作交给独立系统服务、已运行的共享进程、WSL 虚拟机或远程工作区时，Windows 进程树未必能将请求归属到父应用。详见 [ProxiFyre 的子进程规则](https://github.com/wiresock/proxifyre/blob/v2.11.0/docs/configuration.md#child-processes)。
+
+若应用仍使用其他软件设置的系统代理，请先在那个代理软件中关闭系统代理，再重新打开应用以建立新连接。在应用组行点击「验证连接」，可指定 Slyne 的端口访问 OpenAI API。HTTP 401 表示已到达接口且请求未带 API 密钥。此操作验证节点路径，应用实际流量是否命中还取决于进程归属及已有连接。
+
+### WSL 2
+
+通过「添加应用」选择 WSL 发行版。启动 Slyne 后可复制命令到 PowerShell，或者直接运行下面的命令。它为命令及其子进程传入代理环境变量，适用于遵守这些变量的 HTTP 客户端。Windows 侧仍只监听回环地址，不修改发行版的配置、路由或防火墙。此功能需要发行版能通过 `127.0.0.1` 访问 Windows 上的监听端口。镜像网络可以提供这种访问。如果当前网络模式无法访问 Windows 回环，Slyne 不会自行开放局域网入口。详见 [Microsoft 的 WSL 网络说明](https://learn.microsoft.com/windows/wsl/networking#mirrored-mode-networking)。
+
+```powershell
+slyne desktop wsl-exec Ubuntu-24.04 -- bash
+```
 
 自动接管针对可归属的 IPv4 / IPv6 新建 TCP、UDP 连接。建议启动后重新打开长连接应用。系统 DNS 与端口 53 保持原状，不做全机 DNS 重定向。回环、分片、非 TCP/UDP 和无法识别归属的流量不保证接管。过滤驱动和进程跟踪仍有开销，无法保证游戏零延迟。对后台负载敏感时可停止代理或使用轻量模式。
 
@@ -105,3 +115,19 @@ Copy-Item target/release/slyne.exe desktop/target/release/
 | `slyne status --json` | 检查本地端口可达性，不验证进程身份 |
 
 所有命令可用 `--config` 指定文件。订阅可由 `subscription_file` 或以 `SLYNE_SUBSCRIPTION_` 开头的环境变量提供。不要把真实链接写入仓库。
+
+### Agent 管理桌面配置
+
+`slyne desktop --help` 显示可用子命令。管理命令返回 JSON，失败时同时返回非零退出码。命令使用与桌面相同的配置。加 `--dev` 选择独立的开发配置。已运行的会话在点击「加载 CLI 更改」和「应用更改」后更新，也可停止后重新启动。
+
+| 命令 | 用途 |
+| --- | --- |
+| `slyne desktop show` / `plan` | 查询应用组、代理商和规则，或查看解析后的可执行文件和分配端口 |
+| `slyne desktop import-provider` / `set-rules` | 从文件或标准输入导入订阅，管理规则集 |
+| `slyne desktop set-app` / `enable-app` / `remove-app` | 设置多个 EXE 或一个 WSL 发行版，切换启用和移除 |
+| `slyne desktop set-runtime` | 选用已有内核，设置模式和起始端口 |
+| `slyne desktop run` / `status` / `stop` | 管理使用同一配置的会话 |
+| `slyne desktop probe --port 17891` | 直接检查指定的本地代理端口能否访问 OpenAI API |
+| `slyne desktop wsl-list` / `wsl-exec` | 列出发行版，或为单个 WSL 命令传递代理 |
+
+订阅的 HTTPS 链接可通过 `import-provider 名称 --stdin` 从标准输入读取，避免将链接放进命令参数。WSL 命令的输出和退出码原样返回。

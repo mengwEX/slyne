@@ -220,7 +220,14 @@ pub fn run(
     local: bool,
     stdio: bool,
     report: serde_json::Value,
+    desktop_root: Option<&Path>,
 ) -> Result<()> {
+    #[cfg(windows)]
+    let session = desktop_root
+        .map(crate::session::Session::claim)
+        .transpose()?;
+    #[cfg(not(windows))]
+    let _ = desktop_root;
     let (stop, signal) = mpsc::channel();
     let ctrl = stop.clone();
     ctrlc::set_handler(move || {
@@ -242,10 +249,16 @@ pub fn run(
         drop(TcpListener::bind(addr).with_context(msg)?);
         drop(UdpSocket::bind(addr).with_context(msg)?);
     }
-    let filter = if local {
+    let filter = if local || !plan.requires_filter() {
         None
     } else {
         Some(stage_filter(s, plan, dir)?)
+    };
+    #[cfg(windows)]
+    let _capture_lock = if filter.is_some() {
+        Some(capture_lock()?)
+    } else {
+        None
     };
     let mut mihomo = Worker::start(&mut core).context("无法启动 Mihomo")?;
     let start = Instant::now();
@@ -281,7 +294,7 @@ pub fn run(
         }
         let mut child = Worker::start(&mut cmd).context("无法启动 ProxiFyre，请检查便携版组件")?;
         child.child.stdin.as_mut().unwrap().write_all(b"start\n")?;
-        let count = plan.0.iter().map(|r| r.apps.len()).sum();
+        let count = plan.0.iter().map(|r| r.filter_targets()).sum();
         let start = Instant::now();
         while !filter_ready(dir, count, tree_routes)? {
             mihomo.alive()?;
@@ -301,7 +314,11 @@ pub fn run(
     } else {
         None
     };
-    if stdio {
+    #[cfg(windows)]
+    if let Some(session) = &session {
+        session.publish(&report)?;
+    }
+    if stdio || desktop_root.is_some() {
         println!("{report}");
         io::stdout().flush()?;
     } else {
@@ -319,6 +336,13 @@ pub fn run(
     }
     let mut last_check = Instant::now();
     while signal.recv_timeout(Duration::from_secs(1)).is_err() {
+        #[cfg(windows)]
+        if session
+            .as_ref()
+            .is_some_and(|session| session.stop_requested())
+        {
+            break;
+        }
         mihomo.alive().context("Mihomo 意外退出，已停止接管")?;
         if let Some(filter) = redirector.as_mut() {
             filter.alive().context("过滤器意外退出，已停止本地代理")?;
@@ -333,4 +357,29 @@ pub fn run(
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn capture_lock() -> Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+        System::Threading::CreateMutexW,
+    };
+    let name: Vec<u16> = r"Local\Slyne.PacketFilter"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: the name is NUL terminated and the returned handle is owned once.
+    unsafe {
+        let raw = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        ensure!(!raw.is_null(), "无法锁定应用过滤器");
+        let last_error = GetLastError();
+        let handle = OwnedHandle::from_raw_handle(raw);
+        ensure!(
+            last_error != ERROR_ALREADY_EXISTS,
+            "另一个 Slyne 会话正在使用应用过滤器"
+        );
+        Ok(handle)
+    }
 }

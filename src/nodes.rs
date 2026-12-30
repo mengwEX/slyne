@@ -27,35 +27,7 @@ pub fn load_nodes(s: &Provider) -> Result<(Vec<Value>, usize)> {
             "订阅环境变量应以 SLYNE_SUBSCRIPTION_ 开头"
         );
         let link = std::env::var(key).context("未提供代理商对应的订阅环境变量")?;
-        let link = reqwest::Url::parse(&link).map_err(|_| anyhow::anyhow!("订阅 URL 无效"))?;
-        ensure!(
-            link.scheme() == "https" && link.username().is_empty() && link.password().is_none(),
-            "订阅必须使用 HTTPS，且不应带 URL 用户名或密码"
-        );
-        let mut builder = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .user_agent(concat!("Clash.Meta Slyne/", env!("CARGO_PKG_VERSION")))
-            .https_only(true)
-            .no_proxy()
-            .referer(false)
-            .redirect(reqwest::redirect::Policy::limited(3));
-        if let Some(ref proxy) = s.bootstrap_proxy {
-            builder = builder.proxy(
-                reqwest::Proxy::all(proxy).map_err(|_| anyhow::anyhow!("订阅下载代理地址无效"))?,
-            );
-        }
-        let response = builder
-            .build()?
-            .get(link)
-            .send()
-            .map_err(|e| e.without_url())
-            .context("无法下载订阅")?;
-        ensure!(
-            response.status().is_success(),
-            "订阅返回 HTTP {}；请使用直接返回节点配置的订阅链接",
-            response.status()
-        );
-        Some(read_bounded(response)?)
+        Some(fetch_subscription(&link, s.bootstrap_proxy.as_deref())?)
     } else {
         None
     };
@@ -67,6 +39,44 @@ pub fn load_nodes(s: &Provider) -> Result<(Vec<Value>, usize)> {
         "没有节点。请填写 manual、subscription_file 或 subscription_env"
     );
     sanitize_nodes(all)
+}
+
+pub fn fetch_subscription(link: &str, via: Option<&str>) -> Result<Vec<u8>> {
+    let link = reqwest::Url::parse(link).map_err(|_| anyhow::anyhow!("订阅 URL 无效"))?;
+    ensure!(
+        link.scheme() == "https" && link.username().is_empty() && link.password().is_none(),
+        "订阅必须使用 HTTPS，且不应带 URL 用户名或密码"
+    );
+    let mut builder = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent(concat!("Clash.Meta Slyne/", env!("CARGO_PKG_VERSION")))
+        .https_only(true)
+        .no_proxy()
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::limited(3));
+    if let Some(proxy) = via {
+        builder = builder.proxy(
+            reqwest::Proxy::all(proxy).map_err(|_| anyhow::anyhow!("订阅下载代理地址无效"))?,
+        );
+    }
+    let response = builder
+        .build()?
+        .get(link)
+        .send()
+        .map_err(|e| e.without_url())
+        .context("无法下载订阅")?;
+    ensure!(
+        response.status().is_success(),
+        "订阅返回 HTTP {}；请使用直接返回节点配置的订阅链接",
+        response.status()
+    );
+    read_bounded(response)
+}
+
+#[cfg(windows)]
+pub fn from_link(link: &str, via: Option<&str>) -> Result<(Vec<Value>, usize)> {
+    let data = fetch_subscription(link, via)?;
+    sanitize_nodes(parse_subscription(&data)?)
 }
 
 fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {

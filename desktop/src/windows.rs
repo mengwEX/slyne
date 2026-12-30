@@ -43,11 +43,7 @@ impl Drop for Handle {
 }
 
 pub fn instance(channel: &str, handoff: bool) -> Result<Handle> {
-    let name = if channel == "Slyne.PacketFilter" {
-        wide(r"Local\Slyne.PacketFilter")
-    } else {
-        wide(format!(r"Local\{channel}.Desktop"))
-    };
+    let name = wide(format!(r"Local\{channel}.Desktop"));
     let until = Instant::now()
         + if handoff {
             Duration::from_secs(15)

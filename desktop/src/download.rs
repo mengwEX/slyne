@@ -195,7 +195,7 @@ pub fn missing(profile: &Profile) -> Vec<&'static str> {
     if !profile.core.is_file() {
         out.push("Mihomo");
     }
-    if !profile.local {
+    if profile.requires_filter() {
         if !has_filter(&profile.filter) {
             out.push("ProxiFyre");
         }

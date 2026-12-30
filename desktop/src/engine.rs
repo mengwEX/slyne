@@ -17,6 +17,8 @@ use std::{
 pub struct Listener {
     pub port: u16,
     pub apps: Vec<String>,
+    #[serde(default)]
+    pub saved_targets: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -65,7 +67,12 @@ fn settings_file(settings: &serde_json::Value) -> Result<tempfile::NamedTempFile
 pub fn start(profile: &Profile, event: impl Fn(Event) + Send + 'static) -> Result<ChildStdin> {
     let config = settings_file(&profile.engine_json())?;
     let mut command = run_command(config.path())?;
-    command.args(["run", "--stdio"]);
+    command.args([
+        "run",
+        "--stdio",
+        "--desktop-session",
+        if crate::STABLE { "stable" } else { "dev" },
+    ]);
     if profile.local {
         command.arg("--local");
     }
