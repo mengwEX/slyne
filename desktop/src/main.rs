@@ -6,6 +6,9 @@ mod engine;
 mod probe;
 #[path = "../../src/profile.rs"]
 mod profile;
+#[path = "../../src/session.rs"]
+#[allow(dead_code)]
+mod session;
 mod ui;
 #[path = "../../src/vault.rs"]
 #[allow(dead_code)]
@@ -87,6 +90,7 @@ struct State {
     checking_update: bool,
     update: Option<download::Update>,
     downloaded: Option<PathBuf>,
+    install_after_stop: Option<download::VerifiedUpdate>,
     update_text: String,
     driver_restart: bool,
 }
@@ -126,6 +130,7 @@ impl Default for State {
             checking_update: false,
             update: None,
             downloaded: None,
+            install_after_stop: None,
             update_text: String::new(),
             driver_restart: false,
         }
@@ -277,6 +282,10 @@ impl State {
                     self.show_result(result);
                 }
                 self.stopping = false;
+                if let Some(installer) = self.install_after_stop.take() {
+                    self.finish_install(installer, tx);
+                    return;
+                }
                 if std::mem::take(&mut self.resume) {
                     if let Err(err) = self.start(tx) {
                         self.note(format!("{err:#}"));
@@ -783,7 +792,7 @@ impl State {
     }
 
     fn check_update(&mut self) {
-        if !STABLE || self.checking_update {
+        if !STABLE || self.checking_update || self.busy || self.install_after_stop.is_some() {
             return;
         }
         let Some(handle) = self.app.clone() else {
@@ -791,20 +800,25 @@ impl State {
         };
         self.checking_update = true;
         self.update_text = "正在检查 GitHub 正式版…".into();
+        let root = self.root.clone();
         thread::spawn(move || {
-            let result = download::latest();
+            let result = download::latest().map(|available| {
+                let cached = available
+                    .as_ref()
+                    .and_then(|update| download::cached_update(&root, update));
+                (available, cached)
+            });
             handle.update(move |s, _| {
                 s.checking_update = false;
                 match result {
-                    Ok(available) => {
-                        if s.update.as_ref().map(|u| &u.tag) != available.as_ref().map(|u| &u.tag) {
-                            s.downloaded = None;
-                        }
-                        s.update_text = available.as_ref().map_or_else(
-                            || "已是最新正式版。".into(),
-                            |u| format!("发现新版 {}", u.tag),
-                        );
+                    Ok((available, cached)) => {
+                        s.update_text = match &available {
+                            Some(u) if cached.is_some() => format!("已下载并校验 {}。", u.tag),
+                            Some(u) => format!("发现新版 {}", u.tag),
+                            None => "已是最新正式版。".into(),
+                        };
                         s.update = available;
+                        s.downloaded = cached;
                     }
                     Err(_) => s.update_text = "无法连接 GitHub 正式版，请稍后重试。".into(),
                 }
@@ -817,15 +831,87 @@ impl State {
             return;
         };
         let root = self.root.clone();
+        let requested = update.clone();
         self.job(
             "正在下载并校验正式版安装包…",
             move || download::stage_update(&root, &update),
-            |s, path, _| {
-                s.downloaded = Some(path);
-                s.update_text = "已下载。可在方便时退出并安装。".into();
+            move |s, path, _| {
+                if s.update.as_ref() == Some(&requested) {
+                    s.downloaded = Some(path);
+                    s.update_text = format!("已下载并校验 {}。", requested.tag);
+                }
                 Ok(())
             },
         );
+    }
+
+    fn install_update(&mut self) {
+        if self.busy || self.install_after_stop.is_some() {
+            return;
+        }
+        let (Some(path), Some(update)) = (self.downloaded.clone(), self.update.clone()) else {
+            return;
+        };
+        let Some(handle) = self.app.clone() else {
+            return;
+        };
+        self.busy = true;
+        self.note("正在重新校验下载的安装包…");
+        let root = self.root.clone();
+        let worker_managed_here = self.stop.is_some() || self.stopping;
+        // If the UI controls the worker, its exit event drives the handoff.
+        // A foreground CLI session has its own lease and can be asked to stop.
+        thread::spawn(move || {
+            let verified = download::verify_update(path, &update);
+            let cache_valid = verified.is_ok();
+            let task = verified.and_then(|installer| {
+                if !worker_managed_here && session::request_stop(&root)? {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+                    while session::read(&root)?.is_some() {
+                        ensure!(
+                            std::time::Instant::now() < deadline,
+                            "代理还未停止，请稍后重试安装"
+                        );
+                        thread::sleep(Duration::from_millis(150));
+                    }
+                }
+                Ok(installer)
+            });
+            handle.update(move |s, tx| {
+                s.busy = false;
+                match task {
+                    Ok(installer) => s.queue_install(installer, tx),
+                    Err(error) => {
+                        if !cache_valid && s.update.as_ref() == Some(&update) {
+                            s.downloaded = None;
+                            s.update_text = "安装包需要重新下载。".into();
+                        }
+                        s.note(format!("{error:#}"));
+                    }
+                }
+            });
+        });
+    }
+
+    fn queue_install(&mut self, installer: download::VerifiedUpdate, tx: &mut Tx) {
+        if self.stop.is_some() || self.stopping {
+            self.resume = false;
+            self.install_after_stop = Some(installer);
+            self.stop(false);
+            self.update_text = "正在停止代理，结束后会打开 Windows 安装器。".into();
+        } else {
+            self.finish_install(installer, tx);
+        }
+    }
+
+    fn finish_install(&mut self, installer: download::VerifiedUpdate, tx: &mut Tx) {
+        match windows::run_msi(&installer.path, false) {
+            Ok(_) => tx.quit(),
+            Err(error) => {
+                self.update_text = "安装器未启动，请重试。".into();
+                self.note(format!("无法打开 Windows 安装器 · {error:#}"));
+            }
+        }
     }
 }
 

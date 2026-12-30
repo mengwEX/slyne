@@ -6,7 +6,7 @@ use serde::Deserialize;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::windows::process::CommandExt,
+    os::windows::{fs::OpenOptionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -209,7 +209,7 @@ pub fn missing(profile: &Profile) -> Vec<&'static str> {
     out
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 pub struct Asset {
     pub name: String,
     size: u64,
@@ -225,7 +225,7 @@ struct Release {
     assets: Vec<Asset>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Update {
     pub tag: String,
     asset: Asset,
@@ -277,6 +277,9 @@ pub fn latest() -> Result<Option<Update>> {
 }
 
 pub fn stage_update(root: &Path, update: &Update) -> Result<PathBuf> {
+    if let Some(path) = cached_update(root, update) {
+        return Ok(path);
+    }
     let updates = root.join("Updates");
     fs::create_dir_all(&updates)?;
     let temp = tempfile::tempdir_in(&updates)?;
@@ -285,23 +288,72 @@ pub fn stage_update(root: &Path, update: &Update) -> Result<PathBuf> {
         "https://github.com/mengwEX/slyne/releases/download/{}/{}",
         update.tag, update.asset.name
     );
-    let sha = update
-        .asset
-        .digest
-        .as_deref()
-        .and_then(|v| v.strip_prefix("sha256:"))
-        .context("缺少校验值")?;
     fetch(
         &Artifact {
             url: &url,
             bytes: update.asset.size,
-            sha,
+            sha: update.sha256()?,
         },
         &output,
     )?;
     installer_identity(&output, &update.tag[1..])?;
-    let path = temp.keep().join(&update.asset.name);
+    let path = updates.join(&update.asset.name);
+    fs::rename(output, &path).context("无法保存下载的安装包")?;
     Ok(path)
+}
+
+impl Update {
+    fn sha256(&self) -> Result<&str> {
+        self.asset
+            .digest
+            .as_deref()
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .context("缺少安装包校验值")
+    }
+}
+
+pub fn cached_update(root: &Path, update: &Update) -> Option<PathBuf> {
+    let path = root.join("Updates").join(&update.asset.name);
+    verify_update(path.clone(), update).ok().map(|_| path)
+}
+
+pub struct VerifiedUpdate {
+    pub path: PathBuf,
+    // Keep read-only sharing through the installer handoff.
+    _file: File,
+}
+
+pub fn verify_update(path: PathBuf, update: &Update) -> Result<VerifiedUpdate> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .context("无法读取下载的安装包")?;
+    ensure!(
+        file.metadata()?.len() == update.asset.size,
+        "安装包大小不符，请重新下载"
+    );
+    let mut digest = Sha256::new(&SHA256);
+    let mut buffer = [0u8; 81920];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&buffer[..read]);
+    }
+    let hash: String = digest
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|i| format!("{i:02x}"))
+        .collect();
+    ensure!(
+        hash.eq_ignore_ascii_case(update.sha256()?),
+        "安装包校验失败，请重新下载"
+    );
+    installer_identity(&path, &update.tag[1..])?;
+    Ok(VerifiedUpdate { path, _file: file })
 }
 
 #[link(name = "msi")]

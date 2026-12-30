@@ -1046,7 +1046,7 @@ fn setup(s: &State) -> El {
                 "check-update",
                 "检查更新",
                 false,
-                !s.checking_update,
+                !s.checking_update && !s.busy && s.install_after_stop.is_none(),
                 |s, _| s.check_update(),
             ))
             .child(button(
@@ -1077,23 +1077,27 @@ fn setup(s: &State) -> El {
                 |s, _| s.download_update(),
             ));
         }
-        if let Some(path) = s.downloaded.clone() {
+        if s.downloaded.is_some() {
             actions = actions.child(button(
                 "install-update",
-                "退出并安装",
-                true,
-                !s.busy && s.stop.is_none() && !s.stopping,
-                move |s, tx| {
-                    let result = windows::run_msi(&path, false);
-                    if result.is_ok() {
-                        tx.quit();
-                    } else {
-                        s.show_result(result.map(|_| ()));
-                    }
+                if s.install_after_stop.is_some() {
+                    "正在停止代理…"
+                } else if s.stop.is_some() || s.stopping {
+                    "停止代理并安装"
+                } else {
+                    "退出并安装"
                 },
+                true,
+                !s.busy && s.install_after_stop.is_none(),
+                |s, _| s.install_update(),
             ));
         }
         update = update.child(small(&s.update_text)).child(actions);
+        if s.downloaded.is_some() {
+            update = update.child(small(
+                "安装会退出 Slyne。若代理仍在运行，会先停止当前会话。",
+            ));
+        }
     }
 
     let mut engines = card()

@@ -16,7 +16,7 @@ Slyne 是按应用管理代理的 Windows 桌面工具。选择应用、代理�
 从 [GitHub 正式版](https://github.com/mengwEX/slyne/releases/latest) 下载 Windows x64 MSI，安装后从桌面或开始菜单打开 Slyne。也可以解压便携包。两者使用同一份用户配置。首次从 0.3 或更早版本迁移时，请先退出旧版。在「运行设置 → 运行组件」可下载缺少的内核和驱动。
 
 - 从 0.4.0 起，正式版启动时和运行期间每 6 小时读取一次 [GitHub 最新正式版](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)。仅查询版本信息，无需 GitHub 账号或令牌。草稿、预发布、分支推送和普通构建不会触发升级。可在「运行设置 → 软件更新」关闭自动检查，或随时点击「检查更新」。
-- 窗口右下角会显示可用版本。在「运行设置」点击下载，程序用 [GitHub 提供的文件摘要](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) 校验大小和 SHA-256，并核对 MSI 产品、升级标识和版本。停止代理后可点击「退出并安装」。安装完成后从开始菜单重新打开。
+- 窗口右下角会显示可用版本。在「运行设置」点击下载，程序用 [GitHub 提供的文件摘要](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) 校验大小和 SHA-256，并核对 MSI 产品、升级标识和版本。点击「停止代理并安装」或「退出并安装」后，Slyne 会重新校验文件、等待当前代理结束，再打开 Windows 安装器。重开应用时会复用已校验的下载。安装完成后从开始菜单重新打开。
 - 安装目录为 `%LOCALAPPDATA%\Slyne`。升级保留应用、规则集、代理商及独立放置的内核。便携版使用内置更新时会安装 MSI，旧目录仍然保留。继续使用便携版可手动下载新版 ZIP。现阶段没有代码签名证书，文件摘要仅校验发布文件的一致性。
 
 ## 开始使用
