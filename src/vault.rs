@@ -14,6 +14,16 @@ pub fn open(token: &str) -> Result<Vec<Value>> {
     serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("节点缓存无效，请刷新订阅"))
 }
 
+#[allow(dead_code)]
+pub fn seal_text(text: &str) -> Result<String> {
+    Ok(STANDARD.encode(protect(text.as_bytes().to_vec(), true)?))
+}
+
+#[allow(dead_code)]
+pub fn open_text(token: &str) -> Result<String> {
+    Ok(String::from_utf8(protect(STANDARD.decode(token)?, false)?)?)
+}
+
 #[cfg(not(windows))]
 fn protect(_: Vec<u8>, _: bool) -> Result<Vec<u8>> {
     anyhow::bail!("本地加密缓存仅用于 Windows 桌面端")

@@ -111,6 +111,7 @@ fn parent_job(child: &Child) -> Result<std::os::windows::io::OwnedHandle> {
 #[cfg(windows)]
 pub fn host(limited: bool) -> Result<()> {
     use windows_sys::Win32::System::Console::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
     let mut ids = [0u32; 3];
     // SAFETY: the passed buffer holds exactly three process ids.
     let isolated = unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 3) } == 1;
@@ -118,6 +119,13 @@ pub fn host(limited: bool) -> Result<()> {
         isolated && ids[0] == std::process::id(),
         "过滤器需要独立控制台"
     );
+    // SAFETY: the process-list check above proves this is our own console.
+    unsafe {
+        let window = GetConsoleWindow();
+        if !window.is_null() {
+            ShowWindow(window, SW_HIDE);
+        }
+    }
     ctrlc::set_handler(|| {})?;
     // Start only once the supervisor has placed us in its private job.
     let mut line = String::new();
@@ -257,9 +265,17 @@ pub fn run(
     let tree_routes = plan.0.iter().filter(|r| r.include_children).count();
     let mut redirector = if let Some(exe) = filter {
         let mut cmd = command(&std::env::current_exe()?);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
+            // The host must be able to send Ctrl+C to ProxiFyre when the pipe closes.
+            cmd.creation_flags(CREATE_NEW_CONSOLE);
+        }
         cmd.current_dir(exe.parent().unwrap())
             .arg("filter-host")
-            .stdin(Stdio::piped());
+            .stdin(Stdio::piped())
+            .stderr(Stdio::inherit());
         if tree_routes == 0 {
             cmd.arg("--limited");
         }
@@ -269,9 +285,9 @@ pub fn run(
         let start = Instant::now();
         while !filter_ready(dir, count, tree_routes)? {
             mihomo.alive()?;
-            child
-                .alive()
-                .context("过滤器启动失败，请检查 Windows Packet Filter 驱动。包含子进程时需以管理员身份启动 Slyne")?;
+            child.alive().context(
+                "过滤器启动失败，请在运行设置检查 Windows Packet Filter 驱动和 ProxiFyre 组件",
+            )?;
             if start.elapsed() > Duration::from_secs(15) {
                 bail!(
                     "过滤器未确认启动或进程树跟踪失败。请检查管理员权限、驱动和 ProxiFyre 2.11.0"

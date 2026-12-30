@@ -1,9 +1,9 @@
 /target/
 /dist/
 /.wix/
+/desktop/target/
 /desktop/bin/
 /desktop/obj/
-/desktop/*_wpftmp.csproj
 /slyne.toml
 /slyne.json
 /relay.toml

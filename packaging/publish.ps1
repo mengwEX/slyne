@@ -6,7 +6,7 @@ param(
     [ValidatePattern('^[A-Fa-f0-9]{40}$')]
     [string]$SigningThumbprint,
     [string]$SignTool = 'signtool.exe',
-    [string]$Notes = 'Windows x64. Install the MSI or extract the portable archive. External engines are distributed separately.'
+    [string]$Notes = 'Windows x64. Install the MSI or extract the portable archive. Slyne can download missing engines from their official release pages.'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -18,13 +18,18 @@ function Add-ReleaseSignature([string]$File) {
     if ($LASTEXITCODE) { throw "Authenticode verification failed for $File" }
 }
 
-$signingDirectory = $null
+$releasePayload = $null
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     if (-not (Test-Path -LiteralPath $Wix -PathType Leaf)) { throw 'Install WiX with dotnet tool install --tool-path .wix wix --version 5.0.2' }
     $metadata = cargo metadata --locked --no-deps --format-version 1
     if ($LASTEXITCODE) { throw 'Could not read Cargo metadata' }
-    $version = ($metadata | ConvertFrom-Json).packages[0].version
+    $core = $metadata | ConvertFrom-Json
+    $version = $core.packages[0].version
+    $desktopMetadata = cargo metadata --manifest-path desktop/Cargo.toml --locked --no-deps --format-version 1
+    if ($LASTEXITCODE) { throw 'Could not read desktop Cargo metadata' }
+    $desktop = $desktopMetadata | ConvertFrom-Json
+    if ($desktop.packages[0].version -ne $version) { throw 'The desktop and proxy versions must match' }
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Use a three-part stable version' }
     $tag = "v$version"
     $repo = 'https://api.github.com/repos/mengwEX/slyne'
@@ -56,15 +61,14 @@ try {
 
     cargo build --locked --release
     if ($LASTEXITCODE) { throw 'Rust build failed' }
-    dotnet build desktop -c Stable -p:Optimize=true -p:SlyneStable=true "-p:Version=$version" --nologo
+    cargo build --manifest-path desktop/Cargo.toml --locked --release --features stable
     if ($LASTEXITCODE) { throw 'Desktop build failed' }
-    $exe = (Resolve-Path target/release/slyne.exe).Path
-    $ui = (Resolve-Path desktop/bin/Stable/net48/Slyne.Desktop.exe).Path
+    $releasePayload = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("slyne-release-" + [Guid]::NewGuid()))
+    $exe = Join-Path $releasePayload.FullName 'slyne.exe'
+    $ui = Join-Path $releasePayload.FullName 'Slyne.Desktop.exe'
+    Copy-Item -LiteralPath (Join-Path $core.target_directory 'release/slyne.exe') -Destination $exe
+    Copy-Item -LiteralPath (Join-Path $desktop.target_directory 'release/slyne-desktop.exe') -Destination $ui
     if ($SigningThumbprint) {
-        $signingDirectory = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("slyne-signing-" + [Guid]::NewGuid()))
-        Copy-Item -LiteralPath @($exe, $ui, "$ui.config") -Destination $signingDirectory.FullName
-        $exe = Join-Path $signingDirectory.FullName 'slyne.exe'
-        $ui = Join-Path $signingDirectory.FullName 'Slyne.Desktop.exe'
         Add-ReleaseSignature $exe
         Add-ReleaseSignature $ui
     }
@@ -72,7 +76,7 @@ try {
     & $Wix build -arch x64 -d "Version=$version" -d "Payload=$exe" -d "Desktop=$ui" -o $msi packaging/slyne.wxs
     if ($LASTEXITCODE) { throw 'MSI build failed' }
     if ($SigningThumbprint) { Add-ReleaseSignature $msi }
-    Compress-Archive -Path $exe, $ui, "$ui.config", slyne.example.toml, README.md -DestinationPath $zip -Force
+    Compress-Archive -Path $exe, $ui, slyne.example.toml, README.md -DestinationPath $zip -Force
     $files = @($msi, $zip)
     Get-FileHash -Algorithm SHA256 -LiteralPath $files | Format-List Path, Hash
     if (!$Publish) { return }
@@ -103,12 +107,12 @@ try {
     Write-Output $release.html_url
 }
 finally {
-    if ($signingDirectory) {
-        foreach ($name in @('slyne.exe', 'Slyne.Desktop.exe', 'Slyne.Desktop.exe.config')) {
-            $file = Join-Path $signingDirectory.FullName $name
+    if ($releasePayload) {
+        foreach ($name in @('slyne.exe', 'Slyne.Desktop.exe')) {
+            $file = Join-Path $releasePayload.FullName $name
             if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
         }
-        Remove-Item -LiteralPath $signingDirectory.FullName
+        Remove-Item -LiteralPath $releasePayload.FullName
     }
     Pop-Location
 }

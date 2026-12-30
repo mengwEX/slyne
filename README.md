@@ -13,28 +13,27 @@ Slyne 是按应用管理代理的 Windows 桌面工具。选择应用、代理�
 
 ## 下载与更新
 
-从 [GitHub 正式版](https://github.com/mengwEX/slyne/releases/latest) 下载 Windows x64 MSI，安装后从桌面或开始菜单打开 Slyne。也可以解压便携包。两者使用同一份用户配置。首次从 0.3 或更早版本迁移时，请先退出旧版。第三方内核与驱动需单独准备，详见下方运行条件。
+从 [GitHub 正式版](https://github.com/mengwEX/slyne/releases/latest) 下载 Windows x64 MSI，安装后从桌面或开始菜单打开 Slyne。也可以解压便携包。两者使用同一份用户配置。首次从 0.3 或更早版本迁移时，请先退出旧版。在「运行设置 → 运行组件」可下载缺少的内核和驱动。
 
 - 从 0.4.0 起，正式版启动时和运行期间每 6 小时读取一次 [GitHub 最新正式版](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)。仅查询版本信息，无需 GitHub 账号或令牌。草稿、预发布、分支推送和普通构建不会触发升级。可在「运行设置 → 软件更新」关闭自动检查，或随时点击「检查更新」。
-- 窗口右下角和托盘菜单会显示可用版本。在「运行设置」点击下载，程序用 [GitHub 提供的文件摘要](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) 校验大小和 SHA-256，并在启动安装前核对 MSI 产品、升级标识和版本。未确认安装时不会退出代理。更新安装会中断当前会话，完成后请从开始菜单重新打开。
+- 窗口右下角会显示可用版本。在「运行设置」点击下载，程序用 [GitHub 提供的文件摘要](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) 校验大小和 SHA-256，并核对 MSI 产品、升级标识和版本。停止代理后可点击「退出并安装」。安装完成后从开始菜单重新打开。
 - 安装目录为 `%LOCALAPPDATA%\Slyne`。升级保留应用、规则集、代理商及独立放置的内核。便携版使用内置更新时会安装 MSI，旧目录仍然保留。继续使用便携版可手动下载新版 ZIP。现阶段没有代码签名证书，文件摘要仅校验发布文件的一致性。
 
 ## 开始使用
 
-1. 打开 `Slyne.Desktop.exe`，点击 **导入订阅**。在「代理商」粘贴服务商提供的 HTTPS 订阅链接，查看识别到的节点并选择默认节点。名称留空时使用链接的主机名。点击 **保存代理商**。也可选择本地文件，或手动填写 SOCKS5 地址。
+1. 打开 `Slyne.Desktop.exe`，进入 **代理商 → 添加代理商**。粘贴服务商的 HTTPS 订阅链接，点击 **读取并保存订阅**。名称留空时使用链接的主机名。保存后可在编辑页选择默认节点。也可选择本地文件，或手动填写 SOCKS5 地址。
 2. 常规应用直接使用 **应用全局**。如需分流，在 **规则集** 新建一份，例如「浏览器」。填入要代理或直连的域名，每行一个，并为其余连接选择走代理或直连。规则集只决定连接的去向，不绑定代理商或节点。
-3. 在 **应用代理 → 添加应用** 选择正在运行的程序或浏览本地 EXE。按完整路径匹配，同名但位于其他目录的程序独立配置。选择代理商、节点、策略和是否包含子进程。之后可以在应用列表直接切换前三项。
-4. 在 **运行设置** 确认接入方式和内核路径，回到首页点击 **启动代理**。运行中修改配置时点 **应用更改** 重启会话。重启会中断现有代理连接，切换期间没有断网保护。停用所有应用会停止会话。
+3. 在 **应用代理 → 添加应用** 选择正在运行的程序或浏览本地 EXE。按完整路径匹配，同名但位于其他目录的程序独立配置。选择代理商、节点、策略和是否包含子进程。可以从应用列表再次打开编辑页。
+4. 在 **运行设置** 选择接入方式。点击 **下载并配置内核** 可从官方发布源下载并校验缺少的组件，已有有效路径会保留。使用按应用接管时，再安装缺少的 Windows Packet Filter 驱动或 Visual C++ x64 运行库。回到首页点击 **启动代理**。运行中修改配置时点 **应用更改** 重启会话。重启会中断现有代理连接，切换期间没有断网保护。停用所有应用会停止会话。
 5. 关闭窗口会保留托盘图标。双击图标恢复窗口，右键可停止代理或退出。打开应用选择面板时才枚举进程。平时不自动测速、刷新订阅或轮询连接列表。
 
 ## Windows 运行条件
 
-桌面端使用 .NET Framework 4.8，配套的 `slyne.exe` 负责配置和进程管理。将两者放在同一目录。Windows x64 构建可使用以下目录结构，或在界面中指定可信的可执行文件。
+桌面端与配套的 `slyne.exe` 都使用 Rust。两者放在同一目录。Windows x64 可使用以下目录结构，也可在界面中指定已准备好的可执行文件。
 
 ```text
 Slyne/
   Slyne.Desktop.exe
-  Slyne.Desktop.exe.config
   slyne.exe
   engines/
     mihomo.exe
@@ -44,9 +43,9 @@ Slyne/
 ```
 
 - **按应用接管**使用 [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35) 和 [ProxiFyre v2.11.0 x64 便携版](https://github.com/wiresock/proxifyre/releases/tag/v2.11.0)。需已安装 [Windows Packet Filter x64 驱动](https://github.com/wiresock/ndisapi/releases/tag/v3.6.2) 和 [Visual C++ x64 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)。自动接管需要支持 UDP 的节点。不要同时启动另一个 ProxiFyre 实例或全机 TUN。
-- **包含子进程**默认开启。请从托盘退出后以管理员身份运行 Slyne，以便启动 Windows ETW 进程跟踪。未收到跟踪启动确认时会中止启动。仅匹配 EXE 本身时可取消此项，普通权限下系统或受保护进程可能无法识别。
+- **包含子进程**默认开启。点击「启动代理」并确认 Windows 管理员授权后，Slyne 会重开并继续启动接管。授权使用当前 Windows 账户，以便读取本用户的配置和订阅。未收到 Windows ETW 进程跟踪启动确认时会中止启动。
 - **轻量模式**只运行 Mihomo，无需驱动。按应用行中显示的本地端口手动设置代理，或从列表启动应用。Chrome、Edge、Brave 和 Vivaldi 使用独立浏览器目录，其他应用通过代理环境变量接入。应用可能忽略变量或复用既有进程。此模式不提供透明接管。
-- Slyne 的 MSI 和仓库 CI 压缩包只含自有程序，安装不会修改系统代理、启动驱动或启用开机启动。可在安装目录的 `engines` 文件夹中放入上述第三方组件。
+- MSI 安装 Slyne 本身。首次配置时，缺少的内核可在应用内下载，也可在「运行设置」选择已经准备好的文件。驱动通过厂商安装器安装，需单独确认。
 
 ### 进程树与网络边界
 
@@ -66,7 +65,7 @@ Slyne/
 
 开发和发布分开进行。默认桌面构建显示「开发版」，使用 `%LOCALAPPDATA%\Slyne.Dev` 和起始端口 18891，不检查更新。正式版默认端口为 17891。两个桌面版本可以同时打开，同一 Windows 会话只允许一个版本启用按应用接管。
 
-1. 在 `Cargo.toml` 递增三段版本号，运行 `cargo build --release` 同步 `Cargo.lock`，将两者随代码合入 `main`。安装包、CLI 和正式版桌面端共享该版本号。
+1. 同时递增根目录和 `desktop` 中的 `Cargo.toml` 版本号，运行 Cargo 更新对应的两个锁文件，再随代码合入 `main`。安装包、CLI 和正式版桌面端共享该版本号。
 2. 打开 [Publish Slyne for Windows](https://github.com/mengwEX/slyne/actions/workflows/publish.yml)，选择 `main` 并填写更新说明。常规 Build Slyne 只构建和打包。
 3. 发布任务先创建草稿，上传 MSI 和 ZIP，逐个比对 GitHub 返回的文件大小和 SHA-256，全部成功后才设为最新正式版。中途失败时先检查草稿，脚本不会覆盖同名版本。
 
@@ -83,14 +82,16 @@ dotnet tool install --tool-path .wix wix --version 5.0.2
 
 ## 构建与命令行
 
-安装 Rust stable。Windows 还需要 MSVC、.NET SDK 和 .NET Framework 4.8 开发包。
+安装 Rust stable 和 Windows MSVC 工具链。只有打 MSI 时需要使用 .NET SDK 安装 WiX。
 
 ```powershell
 cargo build --locked --release
-dotnet build desktop -c Release
-Copy-Item target/release/slyne.exe desktop/bin/Release/net48/
-& .\desktop\bin\Release\net48\Slyne.Desktop.exe
+cargo build --manifest-path desktop/Cargo.toml --locked --release
+Copy-Item target/release/slyne.exe desktop/target/release/
+& .\desktop\target\release\slyne-desktop.exe
 ```
+
+桌面可执行文件的 `--status` 会输出当前配置概要和缺少的组件，可在命令行重定向读取。它不启动代理，也不输出订阅或节点名称。
 
 命令行使用独立的 `slyne.toml`。运行 `slyne init` 生成[示例配置](slyne.example.toml)，保留已有文件。旧版 `relay.toml` 不会自动转换，原来的通用域名规则需要改为具名规则集，并明确分配给应用。
 
