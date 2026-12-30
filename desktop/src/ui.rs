@@ -389,13 +389,12 @@ fn apps(s: &State) -> El {
             .get(&app.target())
             .filter(|_| app.enabled && s.ready && !s.pending && !s.stopping)
             .copied();
-        let scope = if let Some(distro) = &app.wsl_distribution {
-            s.shell_info
-                .get(distro)
-                .map(|state| state.as_deref().unwrap_or("未启用自动接入"))
-                .unwrap_or("发行版默认 · 首次使用需接入")
-        } else if !app.wsl_children.is_empty() {
-            "含子进程和 WSL 工具"
+        let scope = if app.wsl_distribution.is_some() {
+            if s.profile.local {
+                "仅本地端口"
+            } else {
+                "整个 WSL 虚拟机"
+            }
         } else if app.include_children {
             "含子进程"
         } else {
@@ -451,12 +450,13 @@ fn apps(s: &State) -> El {
             },
         ));
         if let Some(port) = port {
+            let wsl = app.wsl_distribution.is_some() && !s.profile.local;
             line = line.child(button(
                 format!("probe-{index}"),
-                "验证节点",
+                if wsl { "验证 WSL" } else { "验证节点" },
                 false,
                 !s.busy,
-                move |s, _| s.probe_connection(port),
+                move |s, _| s.probe_connection(port, wsl),
             ));
             if s.profile.local
                 && !windows::admin()
@@ -476,18 +476,9 @@ fn apps(s: &State) -> El {
                 ));
             }
         }
-        let needs_setup = app
-            .wsl_distribution
-            .iter()
-            .chain(&app.wsl_children)
-            .any(|d| !s.shell_info.get(d).is_some_and(Option::is_some));
         list = list.child(line.child(button(
             format!("edit-{index}"),
-            if needs_setup {
-                "编辑与接入"
-            } else {
-                "编辑"
-            },
+            "编辑",
             false,
             !s.busy,
             move |s, _| s.edit_app(index),
@@ -520,6 +511,10 @@ fn app_picker(s: &State) -> El {
             && !item.name.to_lowercase().contains(&term)
             && !item.path.to_lowercase().contains(&term)
             && !item
+                .distro
+                .as_ref()
+                .is_some_and(|d| d.to_lowercase().contains(&term))
+            && !item
                 .children
                 .iter()
                 .any(|p| p.to_lowercase().contains(&term))
@@ -528,14 +523,14 @@ fn app_picker(s: &State) -> El {
         }
         count += 1;
         let existing = s.profile.apps.iter().position(|app| match &item.distro {
-            Some(name) => app
-                .wsl_distribution
-                .as_ref()
-                .is_some_and(|d| d.eq_ignore_ascii_case(name)),
+            Some(_) => app.wsl_distribution.is_some(),
             None => app.contains(&item.path),
         });
         let detail = if item.distro.is_some() {
-            "为此发行版的新终端设置默认代理".to_owned()
+            format!(
+                "整个 WSL 虚拟机 · {}",
+                item.distro.as_deref().unwrap_or_default()
+            )
         } else {
             let tools = item
                 .children
@@ -584,7 +579,7 @@ fn app_picker(s: &State) -> El {
                             return;
                         }
                         let result = match &distro {
-                            Some(name) => s.choose_distro(name),
+                            Some(_) => s.choose_wsl(),
                             None => s.accept_file(PathBuf::from(&path), FileFor::App),
                         };
                         s.show_result(result);
@@ -677,38 +672,6 @@ fn node_choices(s: &State, labels: &[String], default_for: Option<usize>) -> El 
                 .min_h(0.)
                 .scroll(ScrollSpec::default()),
         )
-}
-
-fn shell_controls(s: &State, distro: &str, i: usize) -> El {
-    let mut line = row().w_full().center_y().gap(8.).child(
-        fluid()
-            .gap(4.)
-            .child(label(distro, 14., true, ink()).truncate())
-            .child(
-                small(
-                    s.shell_info
-                        .get(distro)
-                        .map(|state| state.as_deref().unwrap_or("未启用自动接入"))
-                        .unwrap_or("首次使用需开启自动接入"),
-                )
-                .truncate(),
-            ),
-    );
-    for (action, caption) in [
-        ("status", "查看状态"),
-        ("on", "开启自动接入"),
-        ("off", "移除接入"),
-    ] {
-        let name = distro.to_owned();
-        line = line.child(button(
-            format!("wsl-{action}-{i}"),
-            caption,
-            false,
-            !s.busy,
-            move |s, _| s.manage_shell(name.clone(), action),
-        ));
-    }
-    line
 }
 
 fn app_editor(s: &State) -> El {
@@ -839,16 +802,13 @@ fn app_editor(s: &State) -> El {
     let mut targets = card().child(field("app-name", "应用名称", &s.label, false, |s| {
         &mut s.label
     }));
-    if let Some(distro) = &app.wsl_distribution {
-        targets = targets
-            .child(heading("发行版默认代理"))
-            .child(
-                small(
-                    "独立打开的终端使用这里的设置。启用了 WSL 继承的应用优先使用自己的节点和规则。",
-                )
-                .wrap_anywhere(),
-            )
-            .child(shell_controls(s, distro, 0));
+    if app.wsl_distribution.is_some() {
+        targets = targets.child(heading("接管范围"))
+            .child(small(if s.profile.local {
+                "轻量模式只提供本地端口。请在运行设置选择「按应用接管」以启用透明转发。"
+            } else {
+                "保存后作用于同一虚拟机内所有发行版的新连接，包括独立终端和应用调用的工具。支持 Consomme 网络，无需更改 Linux 配置。"
+            }).wrap_anywhere());
     } else {
         targets = targets.child(
             row()
@@ -868,9 +828,6 @@ fn app_editor(s: &State) -> El {
                     !s.busy,
                     |s, _| {
                         s.draft_app.include_children = !s.draft_app.include_children;
-                        if !s.draft_app.include_children {
-                            s.draft_app.wsl_children.clear();
-                        }
                     },
                 ))
                 .child(button(
@@ -920,49 +877,6 @@ fn app_editor(s: &State) -> El {
                 targets = targets.child(line);
             }
         }
-        if app.include_children && (!s.distros.is_empty() || !app.wsl_children.is_empty()) {
-            targets = targets.child(
-                small("让此应用调用的 WSL 工具继承当前代理。独立终端仍使用发行版自己的设置。")
-                    .wrap_anywhere(),
-            );
-            let mut choices = s.distros.clone();
-            for d in &app.wsl_children {
-                if !choices.iter().any(|name| name.eq_ignore_ascii_case(d)) {
-                    choices.push(d.clone());
-                }
-            }
-            for (i, d) in choices.into_iter().enumerate() {
-                let on = app
-                    .wsl_children
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(&d));
-                let name = d.clone();
-                targets = targets.child(
-                    button(
-                        format!("inherit-{i}"),
-                        format!("{}   ·   {d}", if on { "已继承" } else { "开启 WSL 继承" }),
-                        on,
-                        !s.busy,
-                        move |s, _| {
-                            if on {
-                                s.draft_app
-                                    .wsl_children
-                                    .retain(|v| !v.eq_ignore_ascii_case(&name));
-                            } else {
-                                s.draft_app.wsl_children.push(name.clone());
-                            }
-                        },
-                    )
-                    .w_full(),
-                );
-                if on {
-                    targets = targets.child(shell_controls(s, &d, i));
-                }
-            }
-        }
-    }
-    if app.wsl_distribution.is_some() || !app.wsl_children.is_empty() {
-        targets=targets.child(small("自动接入由此发行版共用，点击后立即更新当前 Linux 用户已有的 Bash / Zsh 启动文件。仅对新 Shell 中读取代理变量的程序生效。移除会同时关闭该发行版的自动继承。").wrap_anywhere());
     }
     col()
         .w_full()

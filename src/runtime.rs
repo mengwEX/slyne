@@ -167,6 +167,19 @@ fn stage_filter(s: &Settings, plan: &Plan, dir: &Path) -> Result<PathBuf> {
             .is_some_and(|n| n.eq_ignore_ascii_case("ProxiFyre.exe")),
         "请选择 ProxiFyre.exe"
     );
+    let wsl = plan.0.iter().find_map(|r| r.wsl_scope.as_deref());
+    #[cfg(windows)]
+    if let Some(scope) = wsl {
+        let mode = crate::wsl::host_mode(scope)?;
+        ensure!(
+            matches!(mode.as_str(), "consomme" | "virtioproxy"),
+            "WSL 当前使用 {mode} 网络，暂不支持 Windows 宿主接管。可停用 WSL 后启动其余应用。"
+        );
+        ensure!(
+            !crate::inventory::wsl_hosts()?.is_empty(),
+            "无法确认 WSL 专用网络宿主，未接管其他系统进程"
+        );
+    }
     for file in [
         "ProxiFyre.exe",
         "ProxiFyre.exe.config",
@@ -176,7 +189,14 @@ fn stage_filter(s: &Settings, plan: &Plan, dir: &Path) -> Result<PathBuf> {
         "socksify.dll",
         "Topshelf.dll",
     ] {
-        fs::copy(src.join(file), dir.join(file))
+        let input = if file == "socksify.dll" && wsl.is_some() {
+            let module = std::env::current_exe()?.with_file_name("Slyne.WslFilter.dll");
+            ensure!(module.is_file(), "缺少 WSL 宿主过滤组件，请使用完整安装包");
+            module
+        } else {
+            src.join(file)
+        };
+        fs::copy(input, dir.join(file))
             .with_context(|| format!("便携版组件缺失或无法读取 · {file}"))?;
     }
     fs::write(

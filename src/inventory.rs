@@ -113,6 +113,7 @@ pub fn selectable(path: &str) -> bool {
                 | "slyne-desktop.exe"
                 | "proxifyre.exe"
                 | "svchost.exe"
+                | "dllhost.exe"
                 | "explorer.exe"
         )
 }
@@ -143,6 +144,18 @@ fn launcher_boundary(parent: &str, child: &str) -> bool {
             | "playnite.desktopapp.exe"
             | "wezterm-gui.exe"
     )
+}
+
+#[allow(dead_code)]
+pub fn wsl_hosts() -> Result<Vec<u32>> {
+    Ok(parents()?
+        .keys()
+        .copied()
+        .filter(|&pid| {
+            process(pid).is_some_and(|p| p.path.to_ascii_lowercase().ends_with(r"\dllhost.exe"))
+                && crate::wsl_owner::is_wsl_host(pid)
+        })
+        .collect())
 }
 
 pub fn discover() -> Result<Vec<Application>> {
@@ -203,10 +216,11 @@ pub fn discover() -> Result<Vec<Application>> {
     for app in &mut out {
         app.children.sort();
     }
-    for distro in wsl::registered() {
+    let distros = wsl::registered();
+    if !distros.is_empty() {
         out.push(Application {
-            name: format!("WSL · {distro}"),
-            distro: Some(distro),
+            name: "WSL".into(),
+            distro: Some(distros.join("、")),
             path: String::new(),
             processes: 0,
             children: vec![],

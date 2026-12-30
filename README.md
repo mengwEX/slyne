@@ -13,17 +13,17 @@ Slyne 是按应用管理代理的 Windows 桌面工具。选择应用、代理�
 
 ## 下载与更新
 
-从 [GitHub 正式版](https://github.com/mengwEX/slyne/releases/latest) 下载 Windows x64 MSI，安装后从桌面或开始菜单打开 Slyne。也可以解压便携包。两者使用同一份用户配置。首次从 0.3 或更早版本迁移时，请先退出旧版。在「运行设置 → 运行组件」可下载缺少的内核和驱动。
+从 [GitHub 正式版](https://github.com/mengwEX/slyne/releases/latest) 下载 Windows x64 MSI，安装时可选择位置，默认在安装成功后自动打开 Slyne。也可以解压便携包。两者使用同一份用户配置。首次从 0.3 或更早版本迁移时，请先退出旧版。在「运行设置 → 运行组件」可下载缺少的内核和驱动。
 
 - 从 0.4.0 起，正式版启动时和运行期间每 6 小时读取一次 [GitHub 最新正式版](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)。仅查询版本信息，无需 GitHub 账号或令牌。草稿、预发布、分支推送和普通构建不会触发升级。可在「运行设置 → 软件更新」关闭自动检查，或随时点击「检查更新」。
-- 窗口右下角会显示可用版本。在「运行设置」点击下载，程序用 [GitHub 提供的文件摘要](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) 校验大小和 SHA-256，并核对 MSI 产品、升级标识和版本。点击「停止代理并安装」或「退出并安装」后，Slyne 会重新校验文件、等待当前代理结束，再打开 Windows 安装器。重开应用时会复用已校验的下载。安装完成后从开始菜单重新打开。
-- 安装目录为 `%LOCALAPPDATA%\Slyne`。升级保留应用、规则集、代理商及独立放置的内核。便携版使用内置更新时会安装 MSI，旧目录仍然保留。继续使用便携版可手动下载新版 ZIP。现阶段没有代码签名证书，文件摘要仅校验发布文件的一致性。
+- 窗口右下角会显示可用版本。在「运行设置」点击下载，程序用 [GitHub 提供的文件摘要](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) 校验大小和 SHA-256，并核对 MSI 产品、升级标识和版本。点击「停止代理并安装」或「退出并安装」后，Slyne 会重新校验文件、等待当前代理结束，再打开 Windows 安装器。重开应用时会复用已校验的下载。交互式安装可取消勾选「安装成功后自动打开 Slyne」。静默安装和卸载不会启动应用。
+- 新装默认目录为 `%LOCALAPPDATA%\Slyne`，升级时优先使用上次的目录。升级保留应用、规则集、代理商及独立放置的内核。便携版使用内置更新时会安装 MSI，旧目录仍然保留。继续使用便携版可手动下载新版 ZIP。现阶段没有代码签名证书，文件摘要仅校验发布文件的一致性。
 
 ## 开始使用
 
 1. 打开 `Slyne.Desktop.exe`，进入 **代理商 → 添加代理商**。粘贴服务商的 HTTPS 订阅链接，点击 **读取并保存订阅**。名称留空时使用链接的主机名。保存后可在编辑页选择默认节点。也可选择本地文件，或手动填写 SOCKS5 地址。
 2. 常规应用直接使用 **应用全局**。如需分流，在 **规则集** 新建一份，例如「浏览器」。填入要代理或直连的域名，每行一个，并为其余连接选择走代理或直连。规则集只决定连接的去向，不绑定代理商或节点。
-3. 在 **应用代理 → 添加应用** 搜索应用、子进程或 WSL 发行版。选择器按进程树显示应用，例如搜索 `codex.exe` 可以找到启动它的 ChatGPT。可在编辑页添加独立启动的其他程序文件，统一使用该应用的策略。普通程序按完整路径匹配。商店应用按软件包家族和包内相对路径匹配，下次启动时解析新版本目录。重新选择同一应用可直接编辑已有设置。
+3. 在 **应用代理 → 添加应用** 搜索应用、子进程或 WSL。选择器按进程树显示应用，例如搜索 `codex.exe` 可以找到启动它的 ChatGPT。可在编辑页添加独立启动的其他程序文件，统一使用该应用的策略。普通程序按完整路径匹配。商店应用按软件包家族和包内相对路径匹配，下次启动时解析新版本目录。重新选择同一应用可直接编辑已有设置。
 4. 在 **运行设置** 选择接入方式。点击 **下载并配置内核** 可从官方发布源下载并校验缺少的组件，已有有效路径会保留。使用按应用接管时，再安装缺少的 Windows Packet Filter 驱动或 Visual C++ x64 运行库。回到首页点击 **启动代理**。运行中修改配置时点 **应用更改** 重启会话。重启会中断现有代理连接，切换期间没有断网保护。停用所有应用会停止会话。
 5. 关闭窗口会保留托盘图标。双击图标恢复窗口，右键可停止代理或退出。打开应用选择面板时才枚举进程。平时不自动测速、刷新订阅或轮询连接列表。
 
@@ -59,19 +59,13 @@ Slyne/
 
 ### WSL 2
 
-WSL 和 Windows 应用共用一份列表。可以单独使用其中一种范围，也可以同时使用。
+在「运行设置」选择「按应用接管」，在「应用代理 → 添加应用」中选择 **WSL**。为它指定代理商、节点和全局或规则集，保存后启动代理，运行中点「应用更改」。选择 WSL 后，Slyne 在启动代理时通过 `wslinfo` 查询网络模式，这可能启动默认发行版。浏览应用列表只读取 Windows 注册信息。
 
-| 想要的效果 | 在应用代理里设置 |
-| --- | --- |
-| 独立打开 Ubuntu 时有默认代理 | 选择「WSL · Ubuntu-24.04」，设置代理商、节点和策略 |
-| 仅 ChatGPT 调用的 WSL 工具走代理 | 编辑 ChatGPT，保留「已包含子进程和工具」，点击「开启 WSL 继承」，停用独立的 Ubuntu 项 |
-| 工具和独立终端使用不同节点 | 同时启用两项。新 Shell 优先采用调用链上最近的已开启 WSL 继承的应用，否则使用发行版默认设置 |
-
-首次在相应编辑页点击 **开启自动接入**。该操作立即在发行版默认 Linux 用户已有的 Bash 或 Zsh 启动文件中写入带标记的 Slyne 配置，同一发行版只需开启一次。可点「查看状态」查看涉及的文件，「移除接入」移除该通道写入的配置。保存应用设置并启动代理，已启动时点「应用更改」。重新打开终端或调用 WSL 的应用，以便新建的 Shell 获取当前代理。更换端口或停止代理后，已运行的进程仍可能保留旧的变量。
-
-新 Shell 通过 WSL 互操作查询当前会话和 Windows 进程祖先，只向匹配的 Shell 传递回环代理环境变量。独立终端未指定发行版默认策略时，Slyne 不修改它的变量。自动接入适用于加载相应启动文件且读取代理变量的程序，无法覆盖直接 `wsl --exec` 启动的任意二进制文件、已有会话、系统服务、忽略代理变量的程序或任意 UDP 流量。如果进程链断开，可能无法识别调用方。无需修改系统代理、路由或防火墙。需要能从 WSL 访问 Windows 的 `127.0.0.1`，参见 [Microsoft 的 WSL 网络说明](https://learn.microsoft.com/windows/wsl/networking#mirrored-mode-networking)。
-
-也可使用 `slyne desktop wsl-exec Ubuntu-24.04 -- bash` 显式启动命令，无需修改 Shell 文件。
+- Slyne 只在 Windows 侧识别 [Consomme 网络](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/localhost.md#consomme-networking) 的 WSL 设备宿主，检查登录会话、系统进程路径和 WSL 模块。不会按名称匹配所有 `dllhost.exe`。未选 WSL 时使用原版过滤组件。
+- 接管范围是同一 WSL 2 虚拟机对外新建、能归属到宿主的 TCP 和 UDP 连接。不同发行版、独立终端和 Codex 调用的工具可能共享同一宿主，无法在此处按 Linux 进程或 Windows 调用方区分。DNS、回环和已有连接受下文的网络边界限制。NAT、镜像网络或无法识别宿主时会提示，Slyne 不自动切换网络模式。
+- 不写入 Linux 文件，不修改 Shell、系统代理或路由。程序自身指定其他代理时仍可能连接那个代理。旧版已开启 Shell 自动接入的用户，可在升级前用旧版的「移除接入」清理原有配置。新版不会去修改这些文件。旧单发行版记录仅在它是唯一发行版时可直接启动，多发行版需要明确选择整个 WSL。
+- 运行中点击「验证 WSL」，从默认发行版使用 `/usr/bin/curl` 忽略代理变量访问 OpenAI API。检查期间，过滤器用临时事件通知是否转发过来自 WSL 的 TCP 443 连接。并发连接也可能触发通知。此操作不发送登录凭据，也不记录地址或请求内容。HTTP 401 只说明未认证请求收到了响应。
+- 只希望给一条命令传入代理时，可使用 `slyne desktop wsl-exec Ubuntu-24.04 -- curl https://example.com`。它仅给新命令传入环境变量，优先使用 WSL 的本地端口，未配置 WSL 时可沿 Windows 父进程查找开启「包含子进程」的应用。需要程序支持环境变量且能访问 Windows 回环地址。
 
 ### Windows 接管范围
 
@@ -91,7 +85,7 @@ WSL 和 Windows 应用共用一份列表。可以单独使用其中一种范围�
 
 1. 同时递增根目录和 `desktop` 中的 `Cargo.toml` 版本号，运行 Cargo 更新对应的两个锁文件，再随代码合入 `main`。安装包、CLI 和正式版桌面端共享该版本号。
 2. 打开 [Publish Slyne for Windows](https://github.com/mengwEX/slyne/actions/workflows/publish.yml)，选择 `main` 并填写更新说明。常规 Build Slyne 只构建和打包。
-3. 发布任务先创建草稿，上传 MSI 和 ZIP，逐个比对 GitHub 返回的文件大小和 SHA-256，全部成功后才设为最新正式版。中途失败时先检查草稿，脚本不会覆盖同名版本。
+3. 发布任务先创建草稿，上传 MSI、便携包和 WSL 过滤组件源码包，逐个比对 GitHub 返回的文件大小和 SHA-256，全部成功后才设为最新正式版。中途失败时先检查草稿，脚本不会覆盖同名版本。
 
 其他 Windows x64 构建机也可以从干净的 `main` 运行下列命令。发布时通过构建机的密钥管理向当前进程注入含本仓库 Contents 写权限的 `GH_TOKEN`。本地只打包时无需令牌。
 
@@ -102,11 +96,11 @@ dotnet tool install --tool-path .wix wix --version 5.0.2
 ./packaging/publish.ps1 -Publish -Notes "更新说明"
 ```
 
-执行 Authenticode 签名时，在 Windows 构建机的当前用户证书库中配置受信任的代码签名证书。向发布脚本传入 `-SigningThumbprint`，并使用 `-SignTool` 指定 Windows SDK 中的工具路径。脚本对两个 EXE 和最终 MSI 签名，加上时间戳，并在上传前验证。没有签名凭据的 GitHub Actions 发布仍生成未签名包。详见 [Microsoft SignTool 文档](https://learn.microsoft.com/windows/win32/seccrypto/using-signtool-to-sign-a-file)。
+执行 Authenticode 签名时，在 Windows 构建机的当前用户证书库中配置受信任的代码签名证书。向发布脚本传入 `-SigningThumbprint`，并使用 `-SignTool` 指定 Windows SDK 中的工具路径。脚本对两个 EXE、WSL 过滤组件和最终 MSI 签名，加上时间戳，并在上传前验证。没有签名凭据的 GitHub Actions 发布仍生成未签名包。详见 [Microsoft SignTool 文档](https://learn.microsoft.com/windows/win32/seccrypto/using-signtool-to-sign-a-file)。
 
 ## 构建与命令行
 
-安装 Rust stable 和 Windows MSVC 工具链。只有打 MSI 时需要使用 .NET SDK 安装 WiX。
+安装 Rust stable 和 Windows MSVC 工具链。打包时还需要 PowerShell 7、WiX 5、VS 2022 的 MSVC v143、C++/CLI、Windows SDK 和 .NET Framework 4.7.2 开发包。`packaging/wsl-filter/build.ps1` 从校验过的第三方源码构建独立的 ProxiFyre 组件。开发时要启用 WSL 接管，将生成的 `Slyne.WslFilter.dll` 放到 `slyne.exe` 旁。正式包已包含该文件和许可证，相应源码在同一 Release 的 `wsl-filter-source.zip` 中。
 
 ```powershell
 cargo build --locked --release
@@ -139,12 +133,12 @@ Copy-Item target/release/slyne.exe desktop/target/release/
 | `slyne desktop discover` | 列出运行中的应用、子进程路径和 WSL 发行版 |
 | `slyne desktop show` / `plan` | 查询应用组、代理商和规则，或查看解析后的可执行文件和分配端口 |
 | `slyne desktop import-provider` / `set-rules` | 从文件或标准输入导入订阅，管理规则集 |
-| `slyne desktop set-app` / `enable-app` / `remove-app` | 用多个 `--exe` 添加入口，用 `--wsl-children Ubuntu-24.04` 指定继承范围，或用 `--wsl Ubuntu-24.04` 设置发行版默认代理 |
+| `slyne desktop set-app` / `enable-app` / `remove-app` | 用多个 `--exe` 添加入口，用 `--wsl "*"` 选择整个 WSL 虚拟机 |
 | `slyne desktop set-runtime` | 选用已有内核，设置模式和起始端口 |
 | `slyne desktop run` / `status` / `stop` | 管理使用同一配置的会话 |
 | `slyne desktop probe --port 17891` | 直接检查指定的本地代理端口能否访问 OpenAI API |
 | `slyne desktop wsl-list` / `wsl-exec` | 列出发行版，或为单个 WSL 命令传递代理 |
-| `slyne desktop wsl-shell Ubuntu-24.04 status` | 查看 Shell 接入状态，用 `on` 或 `off` 开启或移除 |
-| `slyne desktop wsl-port Ubuntu-24.04` | 输出当前调用方匹配的端口，无匹配时不输出 |
+| `slyne desktop wsl-info` | 显示 WSL 网络模式、可识别的宿主、过滤组件及会话状态 |
+| `slyne desktop wsl-probe` | 从运行中的 WSL 规则检查 TCP 443 转发和 HTTPS 响应 |
 
 订阅的 HTTPS 链接可通过 `import-provider 名称 --stdin` 从标准输入读取，避免将链接放进命令参数。WSL 命令的输出和退出码原样返回。

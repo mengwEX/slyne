@@ -16,7 +16,6 @@ pub struct AppRule {
     pub path: String,
     pub members: Vec<String>,
     pub wsl_distribution: Option<String>,
-    pub wsl_children: Vec<String>,
     pub provider: String,
     pub node: Option<String>,
     pub rule_set: Option<String>,
@@ -31,7 +30,6 @@ impl Default for AppRule {
             path: String::new(),
             members: vec![],
             wsl_distribution: None,
-            wsl_children: vec![],
             provider: String::new(),
             node: None,
             rule_set: None,
@@ -43,11 +41,13 @@ impl Default for AppRule {
 
 impl AppRule {
     pub fn label(&self) -> &str {
+        if let Some(distro) = self.wsl_distribution.as_deref()
+            && (self.name.is_empty() || self.name.strip_prefix("WSL · ") == Some(distro))
+        {
+            return "WSL";
+        }
         if !self.name.is_empty() {
             return &self.name;
-        }
-        if let Some(distro) = &self.wsl_distribution {
-            return distro;
         }
         Path::new(&self.path)
             .file_stem()
@@ -64,7 +64,6 @@ impl AppRule {
     pub fn engine_entry(&self) -> Value {
         json!({
             "path": self.path, "members": self.members, "wsl_distribution": self.wsl_distribution,
-            "wsl_children": self.wsl_children,
             "provider": self.provider, "node": self.node, "rule_set": self.rule_set,
             "enabled": self.enabled, "include_children": self.include_children,
         })
@@ -84,11 +83,7 @@ impl AppRule {
     fn keys(&self) -> impl Iterator<Item = String> + '_ {
         self.paths()
             .map(|path| crate::targets::identity(path))
-            .chain(
-                self.wsl_distribution
-                    .iter()
-                    .map(|d| format!("wsl:{}", d.to_lowercase())),
-            )
+            .chain(self.wsl_distribution.iter().map(|_| "wsl:vm".to_owned()))
     }
 }
 
@@ -330,11 +325,7 @@ impl Profile {
     }
 
     pub fn requires_filter(&self) -> bool {
-        !self.local
-            && self
-                .apps
-                .iter()
-                .any(|app| app.enabled && app.wsl_distribution.is_none())
+        !self.local && self.apps.iter().any(|app| app.enabled)
     }
 }
 

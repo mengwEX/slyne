@@ -59,6 +59,7 @@ enum Action {
         name: String,
         #[arg(long, required_unless_present = "wsl", conflicts_with = "wsl")]
         exe: Vec<PathBuf>,
+        /// Use "*" to capture the shared WSL 2 VM from Windows.
         #[arg(long, required_unless_present = "exe")]
         wsl: Option<String>,
         #[arg(long)]
@@ -69,9 +70,6 @@ enum Action {
         rule_set: Option<String>,
         #[arg(long)]
         no_children: bool,
-        /// Let WSL shells launched by the app inherit this route. Repeat for other distributions.
-        #[arg(long, conflicts_with_all=["no_children","wsl"])]
-        wsl_children: Vec<String>,
         #[arg(long)]
         disabled: bool,
     },
@@ -125,15 +123,11 @@ enum Action {
     },
     /// List WSL distributions without starting them.
     WslList,
-    /// Manage shell integration for the distribution's default Linux user.
-    WslShell {
-        distribution: String,
-        #[arg(value_parser = ["on", "off", "status"])]
-        state: String,
-    },
-    /// Resolve the calling process tree, falling back to the selected distribution. Prints a port only.
-    WslPort { distribution: String },
-    /// Run a command inside a configured WSL distribution through its active proxy port.
+    /// Show the WSL networking mode and whether the Windows device host is identifiable.
+    WslInfo,
+    /// Check WSL TCP capture and unauthenticated HTTPS from the default distribution.
+    WslProbe,
+    /// Run a single command using proxy variables without editing the guest configuration.
     WslExec {
         distribution: String,
         #[arg(last = true, required = true, num_args = 1..)]
@@ -174,24 +168,39 @@ pub fn execute(args: Desktop) -> Result<()> {
         Action::Stop => return emit(json!({"stop_requested":session::request_stop(&root)?})),
         Action::WslList => return emit(json!({"distributions":wsl::distros()?})),
         Action::Discover => return emit(json!({"apps":crate::inventory::discover()?})),
-        Action::WslShell {
-            distribution,
-            state,
-        } => {
-            let report = wsl::shell(&distribution, &state, args.dev, &root)?;
-            return emit(json!({"distribution":distribution,"integration":report}));
-        }
-        Action::WslPort { distribution } => {
-            if let Some(port) = shell_port(&root, &distribution)? {
-                println!("{port}");
+        Action::WslInfo | Action::WslProbe => {
+            let mode = wsl::host_mode("*")?;
+            let host = crate::inventory::wsl_hosts()?;
+            let installed = std::env::current_exe()?
+                .with_file_name("Slyne.WslFilter.dll")
+                .is_file();
+            let session = session::read(&root)?;
+            let active = session.as_ref().is_some_and(|v| {
+                v["listeners"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|r| r["wsl_host"] == true))
+            });
+            if matches!(args.action, Action::WslProbe) {
+                ensure!(
+                    active,
+                    "尚未启动 WSL 宿主接管，请在应用列表启用 WSL 并启动代理"
+                );
+                let (status, elapsed) = crate::probe::wsl_https()?;
+                return emit(
+                    json!({"networking_mode":mode,"wsl_tcp_443_redirect_observed":true,
+                    "target":"api.openai.com","http_status":status,"elapsed_ms":elapsed,"login_checked":false}),
+                );
             }
-            return Ok(());
+            return emit(json!({"networking_mode":mode,"host_pids":host,
+                "filter_installed":installed,"host_routing_active":active,
+                "host_capture_supported":matches!(mode.as_str(),"consomme"|"virtioproxy") && !host.is_empty(),
+                "scope":"vm","guest_configuration_modified":false}));
         }
         Action::Probe { port } => {
             let port = port.map_or_else(|| live_port(&root), Ok)?;
             let (status, elapsed) = crate::probe::openai(port)?;
             return emit(
-                json!({"port":port,"target":"api.openai.com","http_status":status,"elapsed_ms":elapsed}),
+                json!({"port":port,"target":"api.openai.com","http_status":status,"elapsed_ms":elapsed,"login_checked":false}),
             );
         }
         Action::WslExec {
@@ -219,7 +228,7 @@ pub fn execute(args: Desktop) -> Result<()> {
             let apps: Vec<_> = before.apps.iter().map(|a|
                 json!({"name":a.label(),"path":a.path,"members":a.members,"wsl_distribution":a.wsl_distribution,
                     "provider":a.provider,"node":a.node,"rule_set":a.rule_set,"enabled":a.enabled,
-                    "include_children":a.include_children,"wsl_children":a.wsl_children})).collect();
+                    "include_children":a.include_children})).collect();
             return emit(
                 json!({"apps":apps,"providers":providers,"rule_sets":before.sets,"migrated":merged,
                 "base_port":before.port,"mode":if before.local {"local"}else{"application"}}),
@@ -229,7 +238,7 @@ pub fn execute(args: Desktop) -> Result<()> {
             let (_, plan) = config(&before)?;
             return emit(json!({"listeners": plan.0.iter().map(|r|
                 json!({"port":r.port,"targets":r.apps,"windows_capture":r.filter_targets()>0&&!before.local,
-                    "wsl_callers":r.wsl_callers})
+                    "include_children":r.include_children,"wsl_host":r.wsl_scope.is_some()&&!before.local})
             ).collect::<Vec<_>>() }));
         }
         Action::Run { local, stdio } => {
@@ -268,7 +277,6 @@ pub fn execute(args: Desktop) -> Result<()> {
             node,
             rule_set,
             no_children,
-            wsl_children,
             disabled,
         } => {
             let name = clean_name(&name)?.to_owned();
@@ -291,20 +299,13 @@ pub fn execute(args: Desktop) -> Result<()> {
                 })
                 .transpose()?;
             let include_children = wsl.is_none() && !no_children;
-            for distro in &wsl_children {
-                ensure!(
-                    crate::wsl::registered()
-                        .iter()
-                        .any(|item| item.eq_ignore_ascii_case(distro)),
-                    "WSL 发行版不存在"
-                );
-            }
             if let Some(distro) = &wsl {
                 ensure!(
-                    config::valid_wsl_name(distro)
-                        && crate::wsl::distros()?
-                            .iter()
-                            .any(|item| item.eq_ignore_ascii_case(distro)),
+                    distro == "*"
+                        || config::valid_wsl_name(distro)
+                            && crate::wsl::distros()?
+                                .iter()
+                                .any(|item| item.eq_ignore_ascii_case(distro)),
                     "WSL 发行版不存在"
                 );
             }
@@ -316,7 +317,7 @@ pub fn execute(args: Desktop) -> Result<()> {
                         .file_name()
                         .and_then(|n| n.to_str())
                         .context("可执行文件名称无效")?;
-                    ensure!(!crate::wsl::launcher(name), "请使用 --wsl 选择发行版");
+                    ensure!(!crate::wsl::launcher(name), "请使用 --wsl \"*\" 选择 WSL");
                     ensure!(crate::inventory::selectable(name), "请选择可单独接管的应用");
                     ensure!(
                         p.extension()
@@ -340,7 +341,6 @@ pub fn execute(args: Desktop) -> Result<()> {
                 path,
                 members: paths,
                 wsl_distribution: wsl,
-                wsl_children,
                 provider: provider.name.clone(),
                 node,
                 rule_set,
@@ -521,7 +521,9 @@ fn clean_name(name: &str) -> Result<&str> {
 
 fn group_index(profile: &Profile, name: &str) -> Result<Option<usize>> {
     let mut matches = profile.apps.iter().enumerate().filter(|(_, a)| {
-        a.label().eq_ignore_ascii_case(name)
+        (name.eq_ignore_ascii_case("wsl") && a.wsl_distribution.is_some())
+            || a.label().eq_ignore_ascii_case(name)
+            || a.name.eq_ignore_ascii_case(name)
             || a.target().eq_ignore_ascii_case(name)
             || (Path::new(name).is_absolute() && a.contains(name))
     });
@@ -546,27 +548,21 @@ fn shell_port(root: &Path, distro: &str) -> Result<Option<u16>> {
         let Some(port) = row["port"].as_u64().and_then(|p| u16::try_from(p).ok()) else {
             continue;
         };
-        if row["apps"].as_array().into_iter().flatten().any(|a| {
-            a.as_str()
-                .is_some_and(|name| name.eq_ignore_ascii_case(&target))
-        }) {
-            fallback = Some(port);
-        }
-        for pair in row["wsl_callers"].as_array().into_iter().flatten() {
-            if pair[0]
-                .as_str()
-                .is_some_and(|d| d.eq_ignore_ascii_case(distro))
-            {
-                for path in pair[1]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
-                    inherited.insert(crate::targets::identity(path), port);
-                }
+        for name in row["apps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if name.eq_ignore_ascii_case(&target) || name == "wsl:*" {
+                fallback = Some(port);
+            } else if row["include_children"] == true && !name.starts_with("wsl:") {
+                inherited.insert(crate::targets::identity(name), port);
             }
         }
+    }
+    if fallback.is_some() {
+        return Ok(fallback);
     }
     if !inherited.is_empty() {
         for caller in crate::inventory::callers()? {

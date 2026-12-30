@@ -1,56 +1,44 @@
 use anyhow::{Context, Result, ensure};
 use std::{
-    io::Write,
     os::windows::process::CommandExt,
-    path::{Path, PathBuf},
-    process::{Command, ExitStatus, Stdio},
+    path::PathBuf,
+    process::{Command, ExitStatus},
 };
 
-// This operation is requested explicitly. Do not touch dotfiles during
-// discovery, configuration migration or normal proxy startup.
-pub fn shell(distro: &str, action: &str, dev: bool, root: &Path) -> Result<String> {
-    ensure!(
-        matches!(action, "on" | "off" | "status")
-            && registered().iter().any(|d| d.eq_ignore_ascii_case(distro)),
-        "请选择已安装的 WSL 发行版"
-    );
-    let cli = std::env::current_exe()?.with_file_name("slyne.exe");
-    ensure!(action != "on" || cli.is_file(), "未找到配套 slyne.exe");
-    let mut child = command()?
-        .args([
-            "--distribution",
-            distro,
-            "--exec",
-            "/bin/sh",
-            "-s",
-            "--",
-            action,
-        ])
-        .arg(cli)
-        .arg(root.join("session.json"))
-        .arg(if dev { "dev" } else { "stable" })
-        .creation_flags(0x08000000)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("无法打开 WSL 发行版")?;
-    let mut input = child.stdin.take().context("无法写入 WSL 命令")?;
-    let sent = input.write_all(
-        include_str!("wsl-shell.sh")
-            .replace("\r\n", "\n")
-            .as_bytes(),
-    );
-    drop(input);
-    let result = child.wait_with_output()?;
-    match result.status.code() {
-        Some(0) => sent?,
-        Some(20) => anyhow::bail!("找不到可用的 Bash 或 Zsh 启动文件。请使用 wsl-exec。"),
-        Some(21) => anyhow::bail!("Shell 配置包含符号链接、异常标记或未完成的修改，已停止写入。"),
-        Some(22) => anyhow::bail!("WSL 无法访问 Windows 上的 Slyne，请检查磁盘挂载与互操作支持。"),
-        _ => anyhow::bail!("WSL 配置未完成，请检查当前 Linux 用户对 Shell 配置的写入权限。"),
+// A WSL VM has one Windows socket owner. Different distributions cannot
+// be selected by rules on the host, so never silently widen an old rule.
+#[allow(dead_code)]
+pub fn host_mode(scope: &str) -> Result<String> {
+    let distros = distros()?;
+    ensure!(!distros.is_empty(), "没有可用的 WSL 发行版");
+    if scope != "*" {
+        ensure!(
+            distros.len() == 1 && distros[0].eq_ignore_ascii_case(scope),
+            "旧配置只选择了一个发行版。Windows 只能接管整台 WSL 虚拟机，请重新选择 WSL 或停用这条旧配置。"
+        );
     }
-    Ok(output_text(&result.stdout).trim().to_owned())
+    let mut query = command()?;
+    if scope != "*" {
+        query.args(["--distribution", scope]);
+    }
+    let info = query
+        .args(["--exec", "/usr/bin/wslinfo", "--networking-mode"])
+        .creation_flags(0x08000000)
+        .output()
+        .context("无法读取 WSL 网络模式")?;
+    ensure!(
+        info.status.success(),
+        "无法识别当前 WSL 网络模式。请使用支持 wslinfo 的 WSL 2。"
+    );
+    let mode = output_text(&info.stdout).trim().to_ascii_lowercase();
+    ensure!(
+        matches!(
+            mode.as_str(),
+            "consomme" | "virtioproxy" | "mirrored" | "nat" | "bridged" | "none"
+        ),
+        "无法识别当前 WSL 网络模式"
+    );
+    Ok(mode)
 }
 
 pub fn launcher(path: &str) -> bool {

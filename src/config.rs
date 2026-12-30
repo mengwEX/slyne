@@ -59,8 +59,6 @@ pub struct App {
     #[serde(default)]
     pub members: Vec<String>,
     pub wsl_distribution: Option<String>,
-    #[serde(default)]
-    pub wsl_children: Vec<String>,
     #[serde(default = "enabled")]
     pub enabled: bool,
     #[serde(default)]
@@ -127,7 +125,7 @@ fn pattern(path: &str) -> Result<String> {
     ensure!(
         !matches!(
             name.as_str(),
-            "slyne.exe" | "slyne.desktop.exe" | "proxifyre.exe" | "svchost.exe"
+            "slyne.exe" | "slyne.desktop.exe" | "proxifyre.exe" | "svchost.exe" | "dllhost.exe"
         ) && !name.starts_with("mihomo"),
         "不能选择代理内核、共享系统服务或 Slyne 本身"
     );
@@ -187,7 +185,7 @@ pub struct Route {
     pub port: u16,
     pub apps: Vec<String>,
     pub saved_targets: Vec<String>,
-    pub wsl_callers: Vec<(String, Vec<String>)>,
+    pub wsl_scope: Option<String>,
     patterns: Vec<String>,
     rules: Vec<String>,
 }
@@ -247,13 +245,6 @@ impl Plan {
                 continue;
             }
 
-            ensure!(
-                app.wsl_children.is_empty()
-                    || (app.wsl_distribution.is_none()
-                        && app.include_children
-                        && app.wsl_children.iter().all(|name| valid_wsl_name(name))),
-                "WSL 工具继承需要开启应用的子进程接管并选择有效的发行版"
-            );
             let (names, patterns) = if let Some(distro) = &app.wsl_distribution {
                 ensure!(
                     app.path.is_empty() && app.members.is_empty() && valid_wsl_name(distro),
@@ -261,20 +252,17 @@ impl Plan {
                 );
                 let name = wsl_target(distro);
                 ensure!(
-                    seen.insert(name.to_lowercase()),
-                    "同一 WSL 发行版只能启用一次"
+                    seen.insert("wsl:vm".into()),
+                    "Windows 只能识别一个 WSL 虚拟机，请仅启用一条 WSL 规则"
                 );
-                (vec![name], vec![])
+                (vec![name], vec!["SLYNE:WSL".to_string()])
             } else {
                 let mut names = Vec::new();
                 let mut patterns = Vec::new();
                 let mut group = HashSet::new();
                 for entry in std::iter::once(&app.path).chain(&app.members) {
                     #[cfg(windows)]
-                    ensure!(
-                        !crate::wsl::launcher(entry),
-                        "请在应用中选择 WSL 发行版，或为调用方开启 WSL 工具继承"
-                    );
+                    ensure!(!crate::wsl::launcher(entry), "请选择应用列表中的 WSL");
                     pattern(entry)?;
                     for path in crate::targets::resolve(entry)
                         .with_context(|| format!("无法定位应用 {entry}"))?
@@ -306,11 +294,13 @@ impl Plan {
                 (names, patterns)
             };
             let capture = !patterns.is_empty();
-            let include_children = capture && app.include_children;
+            let include_children =
+                capture && app.wsl_distribution.is_none() && app.include_children;
             let index = routes
                 .iter()
                 .position(|r| {
                     (r.filter_targets() > 0) == capture
+                        && r.wsl_scope == app.wsl_distribution
                         && r.include_children == include_children
                         && r.provider == provider
                         && r.node == app.node
@@ -328,16 +318,10 @@ impl Plan {
                     node: app.node.clone(),
                     apps: vec![],
                     saved_targets: vec![],
-                    wsl_callers: vec![],
+                    wsl_scope: app.wsl_distribution.clone(),
                     patterns: vec![],
                     rules,
                 });
-            }
-            // Sharing a listener must never grant another app WSL inheritance.
-            for distro in &app.wsl_children {
-                routes[index]
-                    .wsl_callers
-                    .push((distro.clone(), names.clone()));
             }
             routes[index].apps.extend(names);
             routes[index].patterns.extend(patterns);

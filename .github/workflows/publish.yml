@@ -16,7 +16,7 @@ concurrency:
 jobs:
   release:
     if: github.repository == 'mengwEX/slyne' && github.ref == 'refs/heads/main'
-    runs-on: windows-latest
+    runs-on: windows-2022
     env:
       DOTNET_ROLL_FORWARD: Major
     steps:

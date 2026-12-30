@@ -20,6 +20,8 @@ mod vault;
 mod windows;
 #[path = "../../src/wsl.rs"]
 mod wsl;
+#[path = "../../src/wsl_owner.rs"]
+mod wsl_owner;
 
 use anyhow::{Context, Result, ensure};
 use engine::Event;
@@ -82,8 +84,6 @@ struct State {
     nodes_search: TextEdit,
     expanded: bool,
     confirm_delete: bool,
-    shell_info: HashMap<String, Option<String>>,
-    distros: Vec<String>,
     base_port: TextEdit,
     missing: Vec<&'static str>,
     busy: bool,
@@ -126,8 +126,6 @@ impl Default for State {
             nodes_search: TextEdit::new(""),
             expanded: false,
             confirm_delete: false,
-            shell_info: HashMap::new(),
-            distros: vec![],
             base_port: TextEdit::new(""),
             missing: vec![],
             busy: false,
@@ -388,12 +386,7 @@ impl State {
 
     fn accept_members(&mut self, files: Vec<PathBuf>, append: bool) -> Result<()> {
         if !append && files.len() == 1 && wsl::launcher(&files[0].to_string_lossy()) {
-            let distro = self
-                .distros
-                .first()
-                .context("找不到已安装的 WSL 发行版")?
-                .clone();
-            return self.choose_distro(&distro);
+            return self.choose_wsl();
         }
         let mut paths = files
             .iter()
@@ -489,7 +482,6 @@ impl State {
     }
 
     fn prepare_app_editor(&mut self) {
-        self.distros = wsl::registered();
         self.expanded = false;
         self.confirm_delete = false;
         self.nodes_search = TextEdit::new("");
@@ -505,47 +497,29 @@ impl State {
         self.message.clear();
     }
 
-    fn choose_distro(&mut self, distro: &str) -> Result<()> {
-        if let Some(index) = self.profile.apps.iter().position(|a| {
-            a.wsl_distribution
-                .as_ref()
-                .is_some_and(|d| d.eq_ignore_ascii_case(distro))
-        }) {
+    fn choose_wsl(&mut self) -> Result<()> {
+        if let Some(index) = self
+            .profile
+            .apps
+            .iter()
+            .position(|a| a.wsl_distribution.is_some())
+        {
             self.edit_app(index);
             return Ok(());
         }
         self.prepare_app_editor();
         let first = self.profile.providers.first().context("请先添加代理商。")?;
         self.draft_app = AppRule {
-            name: format!("WSL · {distro}"),
+            name: "WSL".into(),
             provider: first.name.clone(),
-            wsl_distribution: Some(distro.into()),
+            wsl_distribution: Some("*".into()),
             include_children: false,
             ..Default::default()
         };
-        self.label = TextEdit::new(self.draft_app.label());
+        self.label = TextEdit::new("WSL");
         self.editing = Editing::App;
         self.original = None;
         Ok(())
-    }
-
-    fn manage_shell(&mut self, distro: String, action: &'static str) {
-        let root = self.root.clone();
-        let name = distro.clone();
-        self.job(
-            "正在访问 WSL 用户配置…",
-            move || wsl::shell(&name, action, !STABLE, &root),
-            move |s, files, _| {
-                let info =
-                    (action != "off" && !files.is_empty()).then(|| format!("已启用 · {files}"));
-                s.shell_info.insert(distro.clone(), info.clone());
-                let info = info.as_deref().unwrap_or("未启用自动接入");
-                s.note(format!(
-                    "{distro} · {info}。修改接入方式后，请重新打开终端和使用 WSL 的应用。"
-                ));
-                Ok(())
-            },
-        );
     }
 
     fn select_app(&mut self) {
@@ -555,7 +529,6 @@ impl State {
             return;
         }
         self.original = None;
-        self.distros = wsl::registered();
         self.inventory.clear();
         self.search = TextEdit::new("");
         self.editing = Editing::PickApp;
@@ -576,6 +549,9 @@ impl State {
             return;
         }
         self.draft_app.name = name.to_owned();
+        if self.draft_app.wsl_distribution.is_some() {
+            self.draft_app.wsl_distribution = Some("*".into());
+        }
         if let Err(err) = self.profile.validate_app(&self.draft_app, self.original) {
             self.note(err.to_string());
             return;
@@ -593,10 +569,17 @@ impl State {
         self.show_result(result);
     }
 
-    fn probe_connection(&mut self, port: u16) {
+    fn probe_connection(&mut self, port: u16, wsl: bool) {
+        if wsl {
+            self.job("正在从 WSL 连接 OpenAI API…", probe::wsl_https, |s, (http, ms), _| {
+                s.note(format!("检查期间捕获到 WSL 的 TCP 443 转发。API 返回 HTTP {http}，{ms} ms。仅验证网络，未登录。"));
+                Ok(())
+            });
+            return;
+        }
         self.job("正在通过 Slyne 的端口连接 OpenAI API…",
             move || probe::openai(port), move |s, (http, ms), _| {
-                s.note(format!("Slyne 端口 {port} 可访问 OpenAI API（HTTP {http}，{ms} ms）。此检查验证节点连接。"));
+                s.note(format!("端口 {port} 收到 OpenAI API 响应（HTTP {http}，{ms} ms）。仅验证节点连接，未登录。"));
                 Ok(())
             });
     }

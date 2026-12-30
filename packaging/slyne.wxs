@@ -1,12 +1,78 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Slyne" Manufacturer="Meng Wang"
            Version="$(var.Version)" UpgradeCode="baa7ba5b-8e28-4f8b-89e4-cc9293212f0f"
-           Scope="perUser">
-    <MajorUpgrade Schedule="afterInstallInitialize"
+           Scope="perUser" Language="2052" Codepage="936">
+    <MajorUpgrade Schedule="afterInstallInitialize" IgnoreLanguage="yes"
                   DowngradeErrorMessage="A newer version of Slyne is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="SlyneIcon.ico" SourceFile="desktop/Slyne.ico" />
     <Property Id="ARPPRODUCTICON" Value="SlyneIcon.ico" />
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <Property Id="PREVIOUSFOLDER" Secure="yes">
+      <RegistrySearch Id="SlynePrevious" Root="HKCU" Key="Software\Slyne" Name="InstallFolder" Type="raw" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Before="CostInitialize" Sequence="both"
+                 Value="[PREVIOUSFOLDER]" Condition="PREVIOUSFOLDER AND NOT INSTALLFOLDER" />
+    <Property Id="OPENSLYNE" Value="1" />
+    <CustomAction Id="OpenSlyne" FileRef="SlyneDesktop" ExeCommand="" Execute="immediate"
+                  Return="asyncNoWait" Impersonate="yes" />
+    <UI>
+      <TextStyle Id="Normal" FaceName="Microsoft YaHei UI" Size="9" />
+      <TextStyle Id="Title" FaceName="Microsoft YaHei UI" Size="15" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="Normal" />
+      <Dialog Id="InstallLocation" Width="384" Height="222" Title="Slyne 安装程序">
+        <Control Id="Title" Type="Text" X="20" Y="16" Width="344" Height="26" Text="{\Title}安装 Slyne" />
+        <Control Id="Description" Type="Text" X="20" Y="48" Width="344" Height="24"
+                 Text="为当前 Windows 用户安装 v[ProductVersion]。升级会保留现有的代理商、应用和规则。" />
+        <Control Id="PathLabel" Type="Text" X="20" Y="81" Width="340" Height="14" Text="安装位置" />
+        <Control Id="Path" Type="PathEdit" X="20" Y="99" Width="278" Height="18" Property="INSTALLFOLDER" />
+        <Control Id="Browse" Type="PushButton" X="304" Y="98" Width="60" Height="20" Text="浏览...">
+          <Publish Property="BrowsePath" Value="[INSTALLFOLDER]" Order="1" />
+          <Publish Event="SpawnDialog" Value="ChooseFolder" Order="2" />
+        </Control>
+        <Control Id="Start" Type="CheckBox" X="20" Y="134" Width="342" Height="18"
+                 Property="OPENSLYNE" CheckBoxValue="1" Text="安装成功后自动打开 Slyne" />
+        <Control Id="Line" Type="Line" X="0" Y="171" Width="384" Height="1" />
+        <Control Id="Continue" Type="PushButton" X="218" Y="185" Width="70" Height="22" Default="yes" Text="安装">
+          <Publish Event="SetTargetPath" Value="INSTALLFOLDER" Order="1" />
+          <Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="294" Y="185" Width="70" Height="22" Cancel="yes" Text="取消">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="ChooseFolder" Width="360" Height="259" Title="选择 Slyne 安装位置">
+        <Control Id="Drives" Type="DirectoryCombo" X="15" Y="14" Width="210" Height="120"
+                 Property="BrowsePath" Fixed="yes" />
+        <Control Id="Up" Type="PushButton" X="231" Y="13" Width="50" Height="19" Text="上一级">
+          <Publish Event="DirectoryListUp" Value="0" />
+        </Control>
+        <Control Id="New" Type="PushButton" X="285" Y="13" Width="60" Height="19" Text="新建文件夹">
+          <Publish Event="DirectoryListNew" Value="0" />
+        </Control>
+        <Control Id="Folders" Type="DirectoryList" X="15" Y="39" Width="330" Height="142" Property="BrowsePath" Sunken="yes" />
+        <Control Id="Path" Type="PathEdit" X="15" Y="187" Width="330" Height="18" Property="BrowsePath" />
+        <Control Id="Select" Type="PushButton" X="214" Y="222" Width="62" Height="21" Default="yes" Text="确定">
+          <Publish Property="INSTALLFOLDER" Value="[BrowsePath]" Order="1" />
+          <Publish Event="SetTargetPath" Value="INSTALLFOLDER" Order="2" />
+          <Publish Event="EndDialog" Value="Return" Order="3" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="283" Y="222" Width="62" Height="21" Cancel="yes" Text="取消">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+      <Dialog Id="Installing" Width="384" Height="120" Title="Slyne 安装程序" Modeless="yes">
+        <Control Id="Title" Type="Text" X="20" Y="18" Width="344" Height="26" TabSkip="no" Text="{\Title}正在安装 Slyne" />
+        <Control Id="Progress" Type="ProgressBar" X="20" Y="62" Width="344" Height="12" ProgressBlocks="no">
+          <Subscribe Event="SetProgress" Attribute="Progress" />
+        </Control>
+      </Dialog>
+    </UI>
+    <InstallUISequence>
+      <Show Dialog="InstallLocation" After="MigrateFeatureStates" Condition="NOT Installed AND NOT REMOVE AND UILevel = 5" />
+      <Show Dialog="Installing" After="InstallLocation" Condition="NOT Installed AND NOT REMOVE AND UILevel = 5" />
+      <Custom Action="OpenSlyne" After="ExecuteAction" Condition="NOT Installed AND NOT REMOVE AND UILevel = 5 AND OPENSLYNE = 1" />
+    </InstallUISequence>
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="SlyneStartMenuShortcut" Guid="33915807-70b5-443f-8fc5-e8392529f006">
         <Shortcut Id="StartMenu" Name="Slyne" Target="[#SlyneDesktop]"
@@ -28,6 +94,9 @@
         <Component Id="SlyneCommand" Guid="c3b4a55c-4ef9-4fbf-8141-0ff86505f196">
           <File Id="SlyneExe" Source="$(var.Payload)" />
           <File Id="SlyneDesktop" Source="$(var.Desktop)" />
+          <File Id="WslFilter" Source="$(var.WslFilter)" />
+          <File Id="WslLicense" Source="$(var.WslLicense)" />
+          <File Id="WslNotice" Source="$(var.WslNotice)" />
           <RegistryValue Root="HKCU" Key="Software\Slyne" Name="InstallFolder"
                          Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
           <Environment Id="SlynePath" Name="PATH" Value="[INSTALLFOLDER]" Part="last"

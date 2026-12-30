@@ -16,6 +16,8 @@ mod targets;
 mod vault;
 #[cfg(windows)]
 mod wsl;
+#[cfg(windows)]
+mod wsl_owner;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -263,7 +265,8 @@ fn run_config(
         "Mihomo 拒绝此配置，请检查内核版本和所选节点协议"
     );
     let report = json!({"schema":2,"ok":true,"nodes":len,"skipped":skipped,"apps":count,
-        "mode":if local{"local"}else{"apps"},"ports":ports,"listeners":plan.0.iter().map(|r|json!({"port":r.port,"apps":r.apps,"saved_targets":r.saved_targets,"wsl_callers":r.wsl_callers})).collect::<Vec<_>>()});
+        "mode":if local{"local"}else{"apps"},"ports":ports,"listeners":plan.0.iter().map(|r|json!({"port":r.port,"apps":r.apps,"saved_targets":r.saved_targets,
+            "include_children":r.include_children,"wsl_host":!local && r.wsl_scope.is_some()})).collect::<Vec<_>>()});
     if check {
         if json {
             println!("{report}");

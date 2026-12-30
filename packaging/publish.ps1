@@ -3,6 +3,7 @@
 param(
     [switch]$Publish,
     [string]$Wix = (Join-Path $PSScriptRoot '..\.wix\wix.exe'),
+    [string]$FilterBuild = (Join-Path $env:LOCALAPPDATA 'Slyne-Build\wsl-filter-2.11.0'),
     [ValidatePattern('^[A-Fa-f0-9]{40}$')]
     [string]$SigningThumbprint,
     [string]$SignTool = 'signtool.exe',
@@ -63,21 +64,30 @@ try {
     if ($LASTEXITCODE) { throw 'Rust build failed' }
     cargo build --manifest-path desktop/Cargo.toml --locked --release --features stable
     if ($LASTEXITCODE) { throw 'Desktop build failed' }
+    New-Item -ItemType Directory -Force dist | Out-Null
+    $sources = Join-Path $PWD 'dist/wsl-filter-source.zip'
+    & "$PSScriptRoot\wsl-filter\build.ps1" -Work $FilterBuild -SourceArchive $sources
     $releasePayload = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("slyne-release-" + [Guid]::NewGuid()))
     $exe = Join-Path $releasePayload.FullName 'slyne.exe'
     $ui = Join-Path $releasePayload.FullName 'Slyne.Desktop.exe'
+    $filter = Join-Path $releasePayload.FullName 'Slyne.WslFilter.dll'
+    $license = Join-Path $releasePayload.FullName 'ProxiFyre-LICENSE.txt'
+    $notice = Join-Path $releasePayload.FullName 'WSL-FILTER-NOTICE.txt'
+    Copy-Item -LiteralPath "$FilterBuild\Slyne.WslFilter.dll" -Destination $filter
+    Copy-Item -LiteralPath "$FilterBuild\ProxiFyre-LICENSE.txt" -Destination $license
+    Copy-Item -LiteralPath "$PSScriptRoot\wsl-filter\NOTICE.txt" -Destination $notice
     Copy-Item -LiteralPath (Join-Path $core.target_directory 'release/slyne.exe') -Destination $exe
     Copy-Item -LiteralPath (Join-Path $desktop.target_directory 'release/slyne-desktop.exe') -Destination $ui
     if ($SigningThumbprint) {
         Add-ReleaseSignature $exe
         Add-ReleaseSignature $ui
+        Add-ReleaseSignature $filter
     }
-    New-Item -ItemType Directory -Force dist | Out-Null
-    & $Wix build -arch x64 -d "Version=$version" -d "Payload=$exe" -d "Desktop=$ui" -o $msi packaging/slyne.wxs
+    & $Wix build -arch x64 -d "Version=$version" -d "Payload=$exe" -d "Desktop=$ui" -d "WslFilter=$filter" -d "WslLicense=$license" -d "WslNotice=$notice" -o $msi packaging/slyne.wxs
     if ($LASTEXITCODE) { throw 'MSI build failed' }
     if ($SigningThumbprint) { Add-ReleaseSignature $msi }
-    Compress-Archive -Path $exe, $ui, slyne.example.toml, README.md -DestinationPath $zip -Force
-    $files = @($msi, $zip)
+    Compress-Archive -Path $exe, $ui, $filter, $license, $notice, slyne.example.toml, README.md -DestinationPath $zip -Force
+    $files = @($msi, $zip, $sources)
     Get-FileHash -Algorithm SHA256 -LiteralPath $files | Format-List Path, Hash
     if (!$Publish) { return }
 
@@ -108,7 +118,7 @@ try {
 }
 finally {
     if ($releasePayload) {
-        foreach ($name in @('slyne.exe', 'Slyne.Desktop.exe')) {
+        foreach ($name in @('slyne.exe', 'Slyne.Desktop.exe', 'Slyne.WslFilter.dll', 'ProxiFyre-LICENSE.txt', 'WSL-FILTER-NOTICE.txt')) {
             $file = Join-Path $releasePayload.FullName $name
             if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
         }

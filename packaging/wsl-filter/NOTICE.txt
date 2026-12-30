@@ -1,0 +1,19 @@
+Slyne WSL filter for ProxiFyre v2.11.0 (Windows x64)
+
+This separately built version of the ProxiFyre socksify component is
+distributed under the GNU Affero General Public License, version 3.
+See ProxiFyre-LICENSE.txt. Upstream https://github.com/wiresock/proxifyre
+Copyright NT KERNEL(c) 2022-2026 and the respective contributors.
+
+Modified for Slyne on 2026-12-30 to identify the WSL device host before
+matching network owners. The change adds a Rust identity check to the
+upstream lookup and a session-local notification of WSL HTTPS redirection
+for on-demand connection checks. All other COM hosts keep their original identity.
+
+The corresponding source archive is provided next to the Windows installers
+at https://github.com/mengwEX/slyne/releases under wsl-filter-source.zip.
+Extract it and run ./packaging/wsl-filter/build.ps1 using PowerShell 7,
+stable Rust x86_64-pc-windows-msvc, VS 2022 MSVC v143 including C++/CLI,
+the Windows SDK and .NET Framework 4.7.2 targeting pack. The build script
+applies the binding to the included upstream source. No product tests run.
+Use the resulting Slyne.WslFilter.dll beside slyne.exe.
