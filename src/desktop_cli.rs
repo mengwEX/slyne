@@ -64,8 +64,10 @@ enum Action {
         wsl: Option<String>,
         #[arg(long)]
         provider: String,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "selector")]
         node: Option<String>,
+        #[arg(long)]
+        selector: Option<String>,
         #[arg(long)]
         rule_set: Option<String>,
         #[arg(long)]
@@ -81,6 +83,33 @@ enum Action {
     },
     /// Remove a named app group from the saved profile.
     RemoveApp { name: String },
+    /// Add or retarget a shared node selector within one provider.
+    SetSelector {
+        provider: String,
+        name: String,
+        node: String,
+    },
+    /// Open a temporary loopback listener for a node, without changing desktop routing.
+    Listen {
+        provider: String,
+        #[arg(long,value_parser=clap::value_parser!(u16).range(1024..))]
+        port: u16,
+        /// One-based subscription position, or omit for the provider default.
+        #[arg(long)]
+        index: Option<usize>,
+        #[arg(long)]
+        stdio: bool,
+    },
+    /// Measure HTTPS latency on demand. Emits one JSON line per node (1-based).
+    Latency {
+        provider: String,
+        #[arg(long)]
+        index: Option<usize>,
+        #[arg(long, value_enum, default_value = "openai")]
+        target: crate::latency::Target,
+        #[arg(long, hide = true)]
+        stdio: bool,
+    },
     /// Add or replace a rule set.
     SetRules {
         name: String,
@@ -94,12 +123,18 @@ enum Action {
     /// Import an HTTPS subscription from stdin or a subscription file.
     ImportProvider {
         name: String,
-        #[arg(long, required_unless_present = "stdin", conflicts_with = "stdin")]
+        #[arg(long, required_unless_present_any = ["stdin","refresh"], conflicts_with_all = ["stdin","refresh"])]
         file: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "refresh")]
         stdin: bool,
+        /// Reload a saved subscription without supplying its URL again.
+        #[arg(long)]
+        refresh: bool,
+        /// Print counts and availability without saving changes.
+        #[arg(long)]
+        preview: bool,
         /// Optional local HTTP proxy for this download only.
-        #[arg(long, requires = "stdin")]
+        #[arg(long, conflicts_with = "file")]
         via: Option<String>,
     },
     /// Show the currently running desktop-profile session as JSON.
@@ -109,6 +144,9 @@ enum Action {
         /// Use explicit local proxy endpoints only.
         #[arg(long)]
         local: bool,
+        /// Emit live aggregate traffic counters as JSON lines.
+        #[arg(long)]
+        traffic: bool,
         /// Also stop when stdin closes, for process supervisors.
         #[arg(long)]
         stdio: bool,
@@ -141,6 +179,7 @@ enum Mode {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Fallback {
+    Reject,
     Proxy,
     Direct,
 }
@@ -196,15 +235,70 @@ pub fn execute(args: Desktop) -> Result<()> {
     let (before, merged) = Profile::load_with_changes(&root)?;
     let mut next = before.clone();
     match args.action {
+        Action::Listen {
+            provider,
+            port,
+            index,
+            stdio,
+        } => {
+            let p = before
+                .providers
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(&provider))
+                .context("未找到代理商")?;
+            let node = index
+                .map(|i| {
+                    p.labels
+                        .get(i.wrapping_sub(1))
+                        .cloned()
+                        .context("节点序号超出范围")
+                })
+                .transpose()?;
+            let settings = Settings {
+                port,
+                independent: true,
+                core: before.core.clone(),
+                providers: vec![serde_json::from_value(p.config(0))?],
+                ..Default::default()
+            };
+            let plan = Plan::loopback(port, node);
+            return crate::run_config(&settings, &plan, true, false, false, stdio, None, stdio);
+        }
+        Action::Latency {
+            provider,
+            index,
+            target,
+            stdio,
+        } => {
+            let p = before
+                .providers
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(&provider))
+                .context("未找到代理商")?;
+            return crate::latency::measure(&before.core, p, index, target, stdio);
+        }
+        Action::SetSelector {
+            provider,
+            name,
+            node,
+        } => {
+            let p = next
+                .providers
+                .iter_mut()
+                .find(|p| p.name.eq_ignore_ascii_case(&provider))
+                .context("未找到代理商")?;
+            p.set_selector(name.trim(), &node)?;
+        }
         Action::Show => {
             let providers: Vec<_> = before.providers.iter().map(|p|
-                json!({"name":p.name,"type":p.source,"nodes":p.labels,"default_node":p.default})).collect();
+                json!({"name":p.name,"type":p.source,"nodes":p.labels,"selectors":p.selectors,"default_node":p.default,"quota":p.quota,"remaining_bytes":p.quota.as_ref().and_then(|q|q.remaining()),"refreshed":p.refreshed})).collect();
             let apps: Vec<_> = before.apps.iter().map(|a|
                 json!({"name":a.label(),"path":a.path,"members":a.members,"wsl_distribution":a.wsl_distribution,
-                    "provider":a.provider,"node":a.node,"rule_set":a.rule_set,"enabled":a.enabled,
+                    "provider":a.provider,"node":a.node,"selector":a.selector,"rule_set":a.rule_set,"enabled":a.enabled,
                     "include_children":a.include_children})).collect();
             return emit(
-                json!({"apps":apps,"providers":providers,"rule_sets":before.sets,"migrated":merged,
+                json!({"apps":apps,"providers":providers,"rule_sets":before.sets.iter().map(|r|json!({"name":r.name,"direct":r.direct,"proxy":r.proxy,"fallback":r.fallback,
+                    "imported":r.imported.as_ref().map(|m|json!({"source":m.source,"entries":m.entries,"skipped":m.skipped,"skipped_types":m.skipped_types,"feeds":m.feeds.len()}))})).collect::<Vec<_>>(),"migrated":merged,
                 "base_port":before.port,"mode":if before.local {"local"}else{"application"}}),
             );
         }
@@ -215,10 +309,23 @@ pub fn execute(args: Desktop) -> Result<()> {
                     "include_children":r.include_children,"wsl_host":r.wsl_scope.is_some()&&!before.local})
             ).collect::<Vec<_>>() }));
         }
-        Action::Run { local, stdio } => {
+        Action::Run {
+            local,
+            stdio,
+            traffic,
+        } => {
             let (settings, plan) = config(&before)?;
             let local = local || !before.requires_filter();
-            return crate::run_config(&settings, &plan, local, false, false, stdio, Some(&root));
+            return crate::run_config(
+                &settings,
+                &plan,
+                local,
+                false,
+                false,
+                stdio,
+                Some(&root),
+                traffic,
+            );
         }
         Action::SetRuntime {
             core,
@@ -245,6 +352,7 @@ pub fn execute(args: Desktop) -> Result<()> {
             wsl,
             provider,
             node,
+            selector,
             rule_set,
             no_children,
             disabled,
@@ -258,6 +366,12 @@ pub fn execute(args: Desktop) -> Result<()> {
             ensure!(
                 node.as_ref().is_none_or(|n| provider.labels.contains(n)),
                 "该节点不在所选代理商中"
+            );
+            ensure!(
+                selector
+                    .as_ref()
+                    .is_none_or(|v| provider.selectors.contains_key(v)),
+                "未找到选择器"
             );
             let rule_set = rule_set
                 .map(|name| {
@@ -313,6 +427,7 @@ pub fn execute(args: Desktop) -> Result<()> {
                 wsl_distribution: wsl,
                 provider: provider.name.clone(),
                 node,
+                selector,
                 rule_set,
                 enabled: !disabled,
                 include_children,
@@ -354,6 +469,7 @@ pub fn execute(args: Desktop) -> Result<()> {
             let fallback = match fallback {
                 Fallback::Proxy => "proxy",
                 Fallback::Direct => "direct",
+                Fallback::Reject => "reject",
             }
             .into();
             let rules = RuleSet {
@@ -361,6 +477,11 @@ pub fn execute(args: Desktop) -> Result<()> {
                 proxy,
                 direct,
                 fallback,
+                imported: next
+                    .sets
+                    .iter()
+                    .find(|r| r.name.eq_ignore_ascii_case(&name))
+                    .and_then(|r| r.imported.clone()),
             };
             if let Some(index) = next
                 .sets
@@ -385,6 +506,8 @@ pub fn execute(args: Desktop) -> Result<()> {
             name,
             file,
             stdin,
+            refresh,
+            preview,
             via,
         } => {
             let name = clean_name(&name)?.to_owned();
@@ -392,27 +515,64 @@ pub fn execute(args: Desktop) -> Result<()> {
                 .providers
                 .iter()
                 .position(|p| p.name.eq_ignore_ascii_case(&name));
+            let saved = if refresh {
+                let p = &before.providers[existing.context("未找到该订阅")?];
+                ensure!(
+                    p.source == "file" || p.source == "url",
+                    "此代理商不使用订阅"
+                );
+                Some(p)
+            } else {
+                None
+            };
+            let file = file.or_else(|| {
+                saved
+                    .filter(|p| p.source == "file")
+                    .map(|p| PathBuf::from(&p.file_name))
+            });
             let mut provider = Provider {
                 name,
                 ..Default::default()
             };
+            let mut meta = crate::subscription::Subscription::default();
             let (nodes, _) = if let Some(file) = file {
                 let file = file.canonicalize().context("无法读取订阅文件")?;
                 provider.source = "file".into();
                 provider.file_name = file.to_str().context("无法读取文件路径")?.to_owned();
                 let settings = serde_json::from_value(provider.config(0))?;
-                crate::nodes::load_nodes(&settings)?
+                crate::nodes::load_with_metadata(&settings, &mut meta)?
             } else {
-                ensure!(stdin, "使用 --stdin 提供 HTTPS 订阅链接");
                 let mut input = String::new();
-                io::stdin().lock().take(8193).read_to_string(&mut input)?;
+                if let Some(p) = saved {
+                    input = crate::vault::open_text(&p.secret)?;
+                } else {
+                    ensure!(stdin, "使用 --stdin 提供 HTTPS 订阅链接");
+                    io::stdin().lock().take(8193).read_to_string(&mut input)?;
+                }
                 ensure!(input.len() <= 8192, "订阅链接过长");
                 let link = input.trim();
                 let proxy = via.or_else(|| session::proxy(&root));
-                let nodes = crate::nodes::from_link(link, proxy.as_deref())?;
+                let bytes = crate::nodes::fetch_subscription(link, proxy.as_deref(), &mut meta)?;
+                let nodes = crate::nodes::sanitize_nodes(crate::import::parse(&bytes, &mut meta)?)?;
+                meta.refreshed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_secs();
                 provider.secret = crate::vault::seal_text(link)?;
                 nodes
             };
+            if preview {
+                return emit(
+                    json!({"saved":false,"nodes":nodes.len(),"rules":meta.rules.as_ref().map(|r|json!({"entries":r.entries.len(),"feeds":r.feeds.len(),"skipped":r.skipped,"skipped_types":r.skipped_types})),
+                    "usage":meta.quota.as_ref().is_some_and(|q|q.used().is_some()),"quota":meta.quota.as_ref().is_some_and(|q|q.remaining().is_some()),"expiry":meta.quota.as_ref().is_some_and(|q|q.expire.is_some())}),
+                );
+            }
+            provider.quota = meta.quota;
+            provider.refreshed = meta.refreshed;
+            next.update_rules(
+                existing.map(|i| before.providers[i].name.as_str()),
+                &provider.name,
+                meta.rules,
+            );
             provider.labels = nodes
                 .iter()
                 .filter_map(|node| node["name"].as_str().map(str::to_owned))
@@ -421,6 +581,8 @@ pub fn execute(args: Desktop) -> Result<()> {
             provider.default = provider.labels.first().cloned();
             if let Some(index) = existing {
                 let old = &next.providers[index];
+                provider.selectors = old.selectors.clone();
+                provider.validate_selectors()?;
                 if let Some(node) = old
                     .default
                     .as_ref()

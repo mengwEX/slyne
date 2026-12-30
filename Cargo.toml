@@ -1,10 +1,11 @@
 [package]
 name = "slyne"
-version = "0.4.8"
+version = "0.4.9"
 edition = "2024"
 rust-version = "1.85"
 
 [dependencies]
+getrandom = "0.4"
 anyhow = "1"
 base64 = "0.22"
 percent-encoding = "2"

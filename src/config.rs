@@ -9,6 +9,7 @@ use std::{
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    pub independent: bool,
     pub port: u16,
     pub core: PathBuf,
     pub proxifyre: PathBuf,
@@ -20,6 +21,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            independent: false,
             port: 17891,
             core: "mihomo".into(),
             proxifyre: "ProxiFyre.exe".into(),
@@ -72,6 +74,8 @@ pub struct RuleSet {
     #[serde(default)]
     pub fallback: Target,
     #[serde(default)]
+    pub imported: Option<crate::subscription::ClashRules>,
+    #[serde(default)]
     pub direct: Vec<String>,
     #[serde(default)]
     pub proxy: Vec<String>,
@@ -86,12 +90,14 @@ pub enum Target {
     #[default]
     Proxy,
     Direct,
+    Reject,
 }
 impl Target {
     fn action(self) -> &'static str {
         match self {
             Self::Proxy => "SLYNE",
             Self::Direct => "DIRECT",
+            Self::Reject => "REJECT",
         }
     }
 }
@@ -166,9 +172,12 @@ impl RuleSet {
         sorted.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
         for (suffix, target) in sorted {
             out.push(format!("DOMAIN-SUFFIX,{suffix},{}", target.action()));
-            if target == Target::Proxy {
-                // A core may skip an outbound which cannot handle UDP.
-                out.push(format!("DOMAIN-SUFFIX,{suffix},REJECT"));
+        }
+        if let Some(data) = &self.imported {
+            for item in &data.entries {
+                let (_, _, _, _) = crate::clash::checked(item, data.feeds.len())
+                    .context("订阅规则无效，请刷新对应的代理商")?;
+                out.push(item.clone());
             }
         }
         out.push(format!("MATCH,{}", self.fallback.action()));
@@ -179,6 +188,7 @@ impl RuleSet {
 
 #[derive(Debug)]
 pub struct Route {
+    slot: usize,
     pub include_children: bool,
     pub provider: usize,
     pub node: Option<String>,
@@ -188,6 +198,13 @@ pub struct Route {
     pub wsl_scope: Option<String>,
     patterns: Vec<String>,
     rules: Vec<String>,
+    set_index: Option<usize>,
+}
+
+fn udp_capable(node: &Value) -> bool {
+    node["type"] != "http"
+        && node["udp"].as_bool() != Some(false)
+        && (node["type"] != "socks5" || node["udp"].as_bool() == Some(true))
 }
 
 impl Route {
@@ -200,6 +217,22 @@ impl Route {
 pub struct Plan(pub Vec<Route>);
 
 impl Plan {
+    #[cfg(windows)]
+    pub fn loopback(port: u16, node: Option<String>) -> Self {
+        Self(vec![Route {
+            slot: 0,
+            include_children: false,
+            provider: 0,
+            node,
+            port,
+            apps: vec![],
+            saved_targets: vec![],
+            wsl_scope: None,
+            patterns: vec![],
+            rules: vec!["MATCH,SLYNE".into(), "MATCH,REJECT".into()],
+            set_index: None,
+        }])
+    }
     pub fn compile(s: &Settings) -> Result<Self> {
         ensure!(s.port >= 1024, "起始端口必须在 1024 到 65535 之间");
         let mut routes: Vec<Route> = vec![];
@@ -230,7 +263,7 @@ impl Plan {
                 "代理商名称无效或重复"
             );
         }
-        for app in &s.apps {
+        for (slot, app) in s.apps.iter().enumerate() {
             let provider = *providers
                 .get(&app.provider.to_lowercase())
                 .context("应用引用的代理商不存在")?;
@@ -293,17 +326,24 @@ impl Plan {
                 }
                 (names, patterns)
             };
+            let set_index = app.rule_set.as_ref().and_then(|name| {
+                s.rule_sets
+                    .iter()
+                    .position(|v| v.name.eq_ignore_ascii_case(name))
+            });
             let capture = !patterns.is_empty();
             let include_children =
                 capture && app.wsl_distribution.is_none() && app.include_children;
             let index = routes
                 .iter()
                 .position(|r| {
-                    (r.filter_targets() > 0) == capture
+                    !s.independent
+                        && (r.filter_targets() > 0) == capture
                         && r.wsl_scope == app.wsl_distribution
                         && r.include_children == include_children
                         && r.provider == provider
                         && r.node == app.node
+                        && r.set_index == set_index
                         && r.rules == rules
                 })
                 .unwrap_or(routes.len());
@@ -312,6 +352,7 @@ impl Plan {
                     bail!("端口不足，请降低起始端口");
                 };
                 routes.push(Route {
+                    slot,
                     include_children,
                     port,
                     provider,
@@ -320,6 +361,7 @@ impl Plan {
                     saved_targets: vec![],
                     wsl_scope: app.wsl_distribution.clone(),
                     patterns: vec![],
+                    set_index,
                     rules,
                 });
             }
@@ -399,7 +441,9 @@ impl Plan {
         s: &Settings,
         local: bool,
         desktop: Option<u16>,
+        live: bool,
     ) -> Result<(String, usize, usize)> {
+        let mut groups = Vec::new();
         let mut catalogs = BTreeMap::new();
         let mut selected = BTreeMap::new();
         let mut targets = Vec::new();
@@ -428,13 +472,44 @@ impl Plan {
             };
             let mut node = nodes.get(pos).context("节点序号超出可用节点范围")?.clone();
             let target = format!("provider-{}-{pos}", r.provider);
-            targets.push(target.clone());
+            if live && s.independent && nodes.len() > 1 {
+                let group = format!("route-{}", r.slot);
+                let mut members = vec![target.clone()];
+                for (idx, candidate) in nodes.iter().enumerate() {
+                    if idx == pos || (!local && r.filter_targets() > 0 && !udp_capable(candidate)) {
+                        continue;
+                    }
+                    if matches!(
+                        candidate["server"].as_str(),
+                        Some("127.0.0.1" | "localhost" | "::1")
+                    ) && (self
+                        .0
+                        .iter()
+                        .any(|v| Some(v.port as u64) == candidate["port"].as_u64())
+                        || desktop
+                            .is_some_and(|port| Some(port as u64) == candidate["port"].as_u64()))
+                    {
+                        continue;
+                    }
+                    let name = format!("provider-{}-{idx}", r.provider);
+                    selected.entry(name.clone()).or_insert_with(|| {
+                        let mut proxy = candidate.clone();
+                        proxy["name"] = Value::from(name.clone());
+                        proxy
+                    });
+                    members.push(name);
+                }
+                groups.push(
+                    serde_json::json!({"name":group,"type":"select","proxies":members,"lazy":true}),
+                );
+                targets.push(group);
+            } else {
+                targets.push(target.clone());
+            }
             node["name"] = Value::from(target.clone());
             if !local && r.filter_targets() > 0 {
                 ensure!(
-                    node["type"] != "http"
-                        && node["udp"].as_bool() != Some(false)
-                        && (node["type"] != "socks5" || node["udp"].as_bool() == Some(true)),
+                    udp_capable(&node),
                     "自动接管需要支持 UDP 的节点。请更换节点或使用轻量模式"
                 );
             }
@@ -466,23 +541,62 @@ impl Plan {
             }));
             sub.insert("desktop".to_string(), vec![format!("MATCH,{}", targets[0])]);
         }
-        let mut sniff = false;
+        let mut feeds = BTreeMap::new();
+        // Transparent capture receives destination IPs, even when DNS gave an
+        // unusable address. Use the public hostname for upstream resolution.
+        let mut sniff = !local;
         for (r, target) in self.0.iter().zip(targets) {
             let name = format!("app-{}", r.port);
             listeners.push(serde_json::json!({
                 "type":"mixed","name":name,"port":r.port,"listen":"127.0.0.1",
                 "udp":true,"rule":name
             }));
-            let rules: Vec<_> = r
+            let mut rules = vec![];
+            let imported = r.set_index.and_then(|i| s.rule_sets[i].imported.as_ref());
+            for line in &r.rules {
+                let mut text = line.clone();
+                if let Some(parts) = line.strip_prefix("RULE-SET,") {
+                    let (idx, suffix) = parts.split_once(',').context("订阅规则无效")?;
+                    let feed = imported
+                        .and_then(|m| m.feeds.get(idx.parse::<usize>().ok()?))
+                        .context("缺少规则来源")?;
+                    let id = format!("rules-{}-{idx}", r.port);
+                    if !feeds.contains_key(&id) {
+                        let url = crate::vault::open_text(&feed.sealed_url)?;
+                        ensure!(
+                            crate::clash::feed_url(&url).is_some()
+                                && matches!(
+                                    feed.behavior.as_str(),
+                                    "classical" | "ipcidr" | "domain"
+                                )
+                                && matches!(feed.format.as_str(), "yaml" | "text" | "mrs"),
+                            "订阅规则来源无效"
+                        );
+                        feeds.insert(id.clone(),serde_json::json!({
+                            "type":"http","format":feed.format,"behavior":feed.behavior,
+                            "url":url,"path":format!("./{id}.data"),"interval":86400,"proxy":target
+                        }));
+                        sniff |= feed.behavior != "ipcidr";
+                    }
+                    text = format!("RULE-SET,{id},{suffix}");
+                }
+                let (base, flag) = text
+                    .strip_suffix(",no-resolve")
+                    .map_or((text.as_str(), ""), |v| (v, ",no-resolve"));
+                if let Some(prefix) = base.strip_suffix(",SLYNE") {
+                    rules.push(format!("{prefix},{target}{flag}"));
+                    if prefix != "MATCH" {
+                        rules.push(format!("{prefix},REJECT{flag}"));
+                    }
+                } else {
+                    rules.push(text);
+                }
+            }
+            sub.insert(name, rules);
+            sniff |= r
                 .rules
                 .iter()
-                .map(|line| match line.strip_suffix(",SLYNE") {
-                    Some(prefix) => format!("{prefix},{target}"),
-                    None => line.clone(),
-                })
-                .collect();
-            sub.insert(name, rules);
-            sniff |= r.rules.iter().any(|v| v.starts_with("DOMAIN-"));
+                .any(|v| v.starts_with("DOMAIN-") || v.starts_with("DOMAIN,"));
         }
         let mut cfg = serde_json::json!({
             "mode":"rule", "allow-lan":false, "bind-address":"127.0.0.1",
@@ -490,9 +604,16 @@ impl Plan {
             "ipv6":true, "listeners":listeners, "sub-rules":sub, "rules":["MATCH,REJECT"],
             "proxies":selected.into_values().collect::<Vec<_>>()
         });
+        if !groups.is_empty() {
+            cfg["proxy-groups"] = serde_json::Value::Array(groups);
+        }
+        if !feeds.is_empty() {
+            cfg["rule-providers"] = serde_json::to_value(feeds)?;
+        }
         if sniff {
             cfg["sniffer"] = serde_json::json!({
-                "enable":true, "parse-pure-ip":true, "override-destination":false,
+                "enable":true, "parse-pure-ip":true, "override-destination":!local,
+                "skip-dst-address":["127.0.0.0/8","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","100.64.0.0/10","::1/128","fc00::/7","fe80::/10"],
                 "sniff":{"HTTP":{"ports":[80,8080]},"TLS":{"ports":[443,8443]},"QUIC":{"ports":[443]}}
             });
         }

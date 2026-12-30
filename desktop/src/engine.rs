@@ -27,9 +27,116 @@ pub struct Started {
     pub listeners: Vec<Listener>,
 }
 
+#[derive(Deserialize, Clone, Copy)]
+pub struct Traffic {
+    pub up: u64,
+    pub down: u64,
+    pub sent: u64,
+    pub received: u64,
+}
+#[derive(Deserialize)]
+struct Sample {
+    traffic: Option<Traffic>,
+    switched: Option<bool>,
+}
+
+pub type Changes = Vec<(usize, usize, usize)>;
+
+// A switch can only change an already loaded group's selected member.
+// Structural changes must still go through explicit reconnect.
+pub fn changes(old: &Profile, new: &Profile) -> Option<Changes> {
+    let mut comparable = old.clone();
+    if old.providers.len() != new.providers.len() || old.apps.len() != new.apps.len() {
+        return None;
+    }
+    for (p, next) in comparable.providers.iter_mut().zip(&new.providers) {
+        p.selectors = next.selectors.clone();
+        p.default = next.default.clone();
+        p.quota = next.quota.clone();
+        p.refreshed = next.refreshed;
+    }
+    let mut changes = vec![];
+    for (slot, (app, next)) in comparable.apps.iter_mut().zip(&new.apps).enumerate() {
+        app.selector = next.selector.clone();
+        app.node = next.node.clone();
+        if !next.enabled {
+            continue;
+        }
+        let provider = new.providers.iter().position(|p| p.name == next.provider)?;
+        if new.providers[provider].labels.is_empty() {
+            continue;
+        }
+        let resolve = |profile: &Profile| {
+            let p = &profile.providers[provider];
+            let a = &profile.apps[slot];
+            let node = match &a.selector {
+                Some(name) => p.selectors.get(name)?,
+                None => a.node.as_ref().or(p.default.as_ref())?,
+            };
+            p.labels.iter().position(|n| n == node)
+        };
+        let node = resolve(new)?;
+        if resolve(old)? != node {
+            changes.push((slot, provider, node));
+        }
+    }
+    (comparable == *new).then_some(changes)
+}
+
 pub enum Event {
+    Switched(bool),
+    Traffic(Option<Traffic>),
     Ready(Started),
     Ended(Result<()>),
+}
+
+#[derive(Deserialize)]
+pub struct Delay {
+    pub index: usize,
+    pub delay_ms: Option<u64>,
+}
+
+pub fn latency(
+    provider: &str,
+    index: Option<usize>,
+    github: bool,
+    notify: impl Fn(Result<Option<Delay>>) + Send + 'static,
+) -> Result<ChildStdin> {
+    let mut cmd = Command::new(cli()?);
+    cmd.creation_flags(0x08000000).arg("desktop");
+    if !crate::STABLE {
+        cmd.arg("--dev");
+    }
+    cmd.args([
+        "latency",
+        provider,
+        "--stdio",
+        "--target",
+        if github { "github" } else { "openai" },
+    ]);
+    if let Some(i) = index {
+        cmd.arg("--index").arg((i + 1).to_string());
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let input = child.stdin.take().context("无法启动测速")?;
+    let output = BufReader::new(child.stdout.take().context("无法读取延迟")?);
+    thread::spawn(move || {
+        for line in output.lines().map_while(|l| l.ok()) {
+            if let Ok(d) = serde_json::from_str::<Delay>(&line) {
+                notify(Ok(Some(d)));
+            }
+        }
+        if child.wait().is_ok_and(|s| s.success()) {
+            notify(Ok(None));
+        } else {
+            notify(Err(anyhow::anyhow!("无法测量延迟，请检查内核与节点配置。")));
+        }
+    });
+    Ok(input)
 }
 
 fn cli() -> Result<PathBuf> {
@@ -70,6 +177,7 @@ pub fn start(profile: &Profile, event: impl Fn(Event) + Send + 'static) -> Resul
     command.args([
         "run",
         "--stdio",
+        "--traffic",
         "--desktop-session",
         if crate::STABLE { "stable" } else { "dev" },
     ]);
@@ -102,6 +210,15 @@ pub fn start(profile: &Profile, event: impl Fn(Event) + Send + 'static) -> Resul
             event(Event::Ready(report));
         }
         drop(config);
+        for line in output.lines().map_while(|r| r.ok()) {
+            if let Ok(sample) = serde_json::from_str::<Sample>(&line) {
+                if let Some(ok) = sample.switched {
+                    event(Event::Switched(ok));
+                } else {
+                    event(Event::Traffic(sample.traffic));
+                }
+            }
+        }
         let status = worker.wait();
         let message = logs.join().unwrap_or_default();
         event(Event::Ended(status.map_err(Into::into).and_then(
@@ -121,12 +238,16 @@ pub fn start(profile: &Profile, event: impl Fn(Event) + Send + 'static) -> Resul
 
 #[derive(Deserialize)]
 struct ImportReport {
+    metadata: crate::subscription::Subscription,
     ok: bool,
     catalog: String,
     labels: Vec<String>,
 }
 
-pub fn import(mut provider: Provider, link: Option<String>) -> Result<Provider> {
+pub fn import(
+    mut provider: Provider,
+    link: Option<String>,
+) -> Result<(Provider, Option<crate::subscription::ClashRules>)> {
     provider.catalog = None;
     let mut source = provider.config(0);
     if link.is_some() {
@@ -157,7 +278,9 @@ pub fn import(mut provider: Provider, link: Option<String>) -> Result<Provider> 
     if let Some(link) = link {
         provider.secret = vault::seal_text(&link)?;
     }
-    Ok(provider)
+    provider.quota = report.metadata.quota;
+    provider.refreshed = report.metadata.refreshed;
+    Ok((provider, report.metadata.rules))
 }
 
 pub fn launch(path: &str, port: u16, root: &Path) -> Result<()> {

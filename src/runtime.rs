@@ -36,13 +36,13 @@ pub fn command(path: &Path) -> Command {
     c
 }
 
-struct Worker {
+pub(crate) struct Worker {
     child: Child,
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
 }
 impl Worker {
-    fn start(cmd: &mut Command) -> Result<Self> {
+    pub(crate) fn start(cmd: &mut Command) -> Result<Self> {
         let mut worker = Self {
             child: cmd.spawn()?,
             #[cfg(windows)]
@@ -55,7 +55,7 @@ impl Worker {
         worker.alive()?;
         Ok(worker)
     }
-    fn alive(&mut self) -> Result<()> {
+    pub(crate) fn alive(&mut self) -> Result<()> {
         ensure!(self.child.try_wait()?.is_none(), "后台进程已退出");
         Ok(())
     }
@@ -242,6 +242,7 @@ pub fn run(
     stdio: bool,
     report: serde_json::Value,
     desktop_root: Option<&Path>,
+    meter: Option<crate::traffic::Meter>,
 ) -> Result<()> {
     #[cfg(windows)]
     let session = desktop_root
@@ -255,8 +256,20 @@ pub fn run(
         let _ = ctrl.send(());
     })?;
     if stdio {
+        let controller = meter.clone().filter(|_| s.independent);
         thread::spawn(move || {
-            let _ = io::stdin().read_line(&mut String::new());
+            loop {
+                let mut line = String::new();
+                if !matches!(io::stdin().read_line(&mut line),Ok(n) if n>0) {
+                    break;
+                }
+                let Some(controller) = &controller else { break };
+                let Ok(changes) = serde_json::from_str::<Vec<(usize, usize, usize)>>(&line) else {
+                    break;
+                };
+                let success = controller.switch(&changes);
+                println!("{}", serde_json::json!({"switched":success}));
+            }
             let _ = stop.send(());
         });
     }
@@ -374,6 +387,9 @@ pub fn run(
         for r in &plan.0 {
             println!("127.0.0.1:{} · {}", r.port, r.apps.join(", "));
         }
+    }
+    if let Some(meter) = meter {
+        meter.start();
     }
     let mut last_check = Instant::now();
     while signal.recv_timeout(Duration::from_secs(1)).is_err() {

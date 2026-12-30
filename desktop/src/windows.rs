@@ -172,6 +172,33 @@ pub fn app_icon(path: &str) -> Option<rune::Pixels> {
     }
 }
 
+pub fn local_date(seconds: u64, time: bool) -> Option<String> {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
+    };
+    let ticks = seconds.checked_add(11644473600)?.checked_mul(10_000_000)?;
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    unsafe {
+        if FileTimeToSystemTime(&ft, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0
+        {
+            return None;
+        }
+    }
+    let date = format!("{:04}-{:02}-{:02}", local.wYear, local.wMonth, local.wDay);
+    Some(if time {
+        format!("{date} {:02}:{:02}", local.wHour, local.wMinute)
+    } else {
+        date
+    })
+}
+
 pub fn admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }

@@ -21,7 +21,15 @@ pub fn present() -> Result<()> {
     s.app = Some(app.handle());
     s.profile.providers.push(Provider {
         name: "North".into(),
+        quota: Some(subscription::Quota {
+            upload: Some(3 << 30),
+            download: Some(39 << 30),
+            total: Some(100 << 30),
+            expire: Some(1824508800),
+        }),
+        refreshed: 1797721200,
         default: Some("Tokyo 01".into()),
+        selectors: [("日常".to_string(), "Singapore 02".to_string())].into(),
         labels: vec![
             "Tokyo 01".into(),
             "Singapore 02".into(),
@@ -34,6 +42,7 @@ pub fn present() -> Result<()> {
         proxy: vec!["example.com".into()],
         direct: vec!["example.org".into()],
         fallback: "direct".into(),
+        ..Default::default()
     });
     for name in ["Studio", "Browser", "Terminal", "WSL"] {
         s.profile.apps.push(AppRule {
@@ -47,15 +56,32 @@ pub fn present() -> Result<()> {
             },
             wsl_distribution: (name == "WSL").then(|| "*".to_owned()),
             rule_set: (name == "Browser").then(|| "浏览器".to_owned()),
-            node: (name == "Browser").then(|| "Singapore 02".to_owned()),
+            selector: matches!(name, "Browser" | "Studio").then(|| "日常".to_owned()),
             ..Default::default()
         });
     }
     s.base_port = TextEdit::new("17891");
     match page.as_str() {
-        "apps" => {}
+        "apps" | "sources" => {
+            s.ready = true;
+            s.traffic = Some(engine::Traffic {
+                down: 4831912,
+                up: 238120,
+                sent: 39192834,
+                received: 492874346,
+            });
+            if page == "sources" {
+                s.page = Page::Sources;
+            }
+        }
         "empty" => s.profile = Profile::default(),
-        "sources" => s.page = Page::Sources,
+        "nodes" => {
+            s.page = Page::Nodes;
+            s.nodes.selector = Some("日常".into());
+            s.nodes.results.insert(0, Some(138));
+            s.nodes.results.insert(1, Some(82));
+            s.nodes.results.insert(2, None);
+        }
         "rules" => s.page = Page::Rules,
         "settings" => s.page = Page::Setup,
         "edit" => s.edit_app(1),
@@ -63,7 +89,7 @@ pub fn present() -> Result<()> {
             s.page = Page::Sources;
             s.edit_source(None);
         }
-        _ => anyhow::bail!("可预览 apps、empty、edit、rules、sources、source、settings"),
+        _ => anyhow::bail!("可预览 apps、empty、edit、nodes、rules、sources、source、settings"),
     }
     let gpu = Gpu::headless();
     let mut rt = rune::Runtime::new(

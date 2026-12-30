@@ -1,4 +1,4 @@
-//! Parse node data only. Never run a provider's rules, scripts or listeners.
+//! Extract nodes and allowlisted routing data. Never run subscription scripts.
 use anyhow::{Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose as b64};
 use reqwest::Url;
@@ -22,7 +22,7 @@ fn unescape(s: &str) -> String {
         .into_owned()
 }
 
-pub fn parse(input: &[u8]) -> Result<Vec<Value>> {
+pub fn parse(input: &[u8], meta: &mut crate::subscription::Subscription) -> Result<Vec<Value>> {
     let raw = std::str::from_utf8(input)
         .map_err(|_| anyhow::anyhow!("订阅需要 UTF-8 文本"))?
         .trim_start_matches('\u{feff}')
@@ -32,6 +32,7 @@ pub fn parse(input: &[u8]) -> Result<Vec<Value>> {
     if let Ok(root) = serde_yaml_ng::from_str::<Value>(raw) {
         if let Some(list) = root.get("proxies").and_then(Value::as_sequence) {
             ensure!(list.len() <= 512, "订阅节点数量超过 512");
+            meta.rules = crate::clash::rules(&root);
             return Ok(list.clone());
         }
     }

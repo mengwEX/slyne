@@ -43,7 +43,7 @@ Slyne/
 ```
 
 - **按应用接管**使用 [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35) 和 [ProxiFyre v2.11.0 x64 便携版](https://github.com/wiresock/proxifyre/releases/tag/v2.11.0)。需已安装 [Windows Packet Filter x64 驱动](https://github.com/wiresock/ndisapi/releases/tag/v3.6.2) 和 [Visual C++ x64 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)。自动接管需要支持 UDP 的节点。不要同时启动另一个 ProxiFyre 实例或全机 TUN。
-- **包含子进程**默认开启。普通权限下，Slyne 使用过滤组件的交互模式，在新连接建立时按需查询进程和父进程，并核对创建时间。不会自动申请提权或重启窗口。已退出的父进程、高权限应用或受保护的进程可能无法识别，未匹配流量继续直连。需要完整进程跟踪时，停止代理后在「设置 → 接入方式」选择「以管理员身份启动」，确认 Windows 授权后使用 ETW。安装驱动仍需授权。
+- **包含子进程**默认开启。普通权限下，Slyne 使用过滤组件的交互模式，在新连接建立时按需查询进程和父进程，并核对创建时间。默认不申请提权。开启「设置 → 接入方式 → 打开时申请管理员权限」后，打开桌面时申请一次，窗口内重新连接无需重复授权。已退出的父进程、高权限应用或受保护的进程可能无法识别，未匹配流量继续直连。需要完整进程跟踪时，停止代理后在「设置 → 接入方式」选择「以管理员身份启动」，确认 Windows 授权后使用 ETW。安装驱动仍需授权。
 - **Slyne 自身联网**会在代理运行时通过首个启用的全局策略访问更新、下载组件和读取订阅。如果全部应用都使用规则集，会在应用端口之后额外开一个仅本机可用的 HTTP 端口，使用首个应用的节点。未启动时沿用现有网络设置。CLI 导入订阅时可通过 `--via` 指定本次下载的代理。
 - **轻量模式**只运行 Mihomo，无需驱动。按应用行中显示的本地端口手动设置代理，或从列表启动应用。Chrome、Edge、Brave 和 Vivaldi 使用独立浏览器目录，其他应用通过代理环境变量接入。应用可能忽略变量或复用既有进程。此模式不提供透明接管。
 - MSI 安装 Slyne 本身。首次配置时，缺少的内核可在应用内下载，也可在「设置」选择已经准备好的文件。驱动通过厂商安装器安装，需单独确认。
@@ -71,13 +71,21 @@ Slyne/
 
 自动接管针对可归属的 IPv4 / IPv6 新建 TCP、UDP 连接。建议启动后重新打开长连接应用。系统 DNS 与端口 53 保持原状，不做全机 DNS 重定向。回环、分片、非 TCP/UDP 和无法识别归属的流量不保证接管。过滤驱动和进程跟踪仍有开销，无法保证游戏零延迟。对后台负载敏感时可停止代理或使用轻量模式。
 
+## 节点与用量
+
+- 在 **节点** 选择代理商，新建一个选择器（例如「日常」），点击节点更改指向。在应用编辑页选择「日常」，多个应用可以跟随同一个选择器。每个代理商自带一个「默认节点」。已固定具体节点的应用保留原选择。
+- 桌面运行时单独更改节点、默认节点或选择器，会在线切换对应应用组的新连接。保留原监听端口和现有连接，长连接有可能仍走旧节点。修改接管范围、规则、代理商或其他运行时配置时仍需点击「应用更改」，重连会关闭旧连接。
+- **全部测速** 或单个节点旁的 **测速** 仅在点击后运行，默认目标为 OpenAI，点击目标可切换到 GitHub。使用独立临时内核请求公开的 `robots.txt`，最多同时测量 6 个节点。结果是 HTTPS 延迟，未收到预期成功响应时显示「未连通」。结果不代表下载带宽、登录资格或 API 可用性。
+- 运行时侧栏显示内核汇总的上下行速率和本次流量，包括经过内核的直连。停止或重启内核后重置。代理商卡片使用服务商返回的 `Subscription-Userinfo`，显示上次更新时的已用、总额、剩余量和到期日。旧订阅请点击一次 **刷新**，缺少字段时不推算余额。
+
 ## 规则与订阅
 
 - 域名按后缀匹配，包含子域。更具体的后缀优先，例如 `intranet.example.com` 可覆盖 `example.com`。同一后缀不可同时指定两种动作。全局策略不引用任何规则集。
 - 透明转发时，域名识别依赖可见的 HTTP Host、TLS SNI 或 QUIC 信息。纯 IP、ECH 和部分非标准端口的连接可能无法识别，执行该规则集的未匹配策略。全局策略和规则集里的「走代理」均使用应用选择的节点。
-- 支持带 `proxies` 列表的 Clash YAML、常用小火箭订阅中的明文或 Base64 分享链接列表，以及部分 `[Proxy]` 条目。导入器识别常见 SS、SSR、VMess、VLESS、Trojan、Hysteria2、TUIC、HTTP、SOCKS5 节点，各种输入格式支持的参数不同。仅含远程 `proxy-providers` 的配置、特殊插件、重写和脚本不在兼容范围内。订阅中的 DNS、分流、控制接口不会接管本机。每份订阅上限 2 MiB、512 个节点。识别到节点不等于服务可达。
+- 支持带 `proxies` 列表的 Clash YAML、常用小火箭订阅中的明文或 Base64 分享链接列表，以及部分 `[Proxy]` 条目。导入器识别常见 SS、SSR、VMess、VLESS、Trojan、Hysteria2、TUIC、HTTP、SOCKS5 节点，各种输入格式支持的参数不同。仅含远程 `proxy-providers` 的配置、特殊插件、重写和脚本不在兼容范围内。订阅中的 DNS 和控制接口不会接管本机。每份订阅上限 2 MiB、512 个节点。识别到节点不等于服务可达。
+- 导入或刷新含 `rules` 的 Clash 配置时，会生成独立的「代理商名 · Clash」规则集，需要在应用内选择后才生效。手动后缀优先，其后按原顺序匹配域名、关键词、IP 网段、目标端口、网络类型及支持的 HTTPS `rule-providers`，最后执行兜底策略。保留直连和拒绝，代理组统一使用应用所选的节点。`GEOIP,CN` 映射到 [MetaCubeX 的 CN IP 规则集](https://github.com/MetaCubeX/meta-rules-dat)，使用时由内核通过节点加载。其他地域库、脚本和复杂逻辑规则可能被跳过，可查看跳过数量。刷新会保留本地覆盖项和规则集名称。
 - 桌面端把链接和节点凭据用 Windows DPAPI 加密后保存在 `%LOCALAPPDATA%\Slyne\profile.json`。应用路径、规则、代理商及节点名称会保留为可读文本。启动使用本地缓存，需要更新时在代理商页面刷新并保存。按名称保留已选节点，更新缺少使用中的名称时会提示先切换。请勿将订阅、个人配置或运行时临时目录发给他人。
-- 运行时只将用到的节点写入临时内核配置。正常退出清理临时文件，异常终止可能残留。不同应用仅在策略、代理商、节点和子进程选项一致时共享入口。无系统 TUN、全局代理规则或后台地域库下载。
+- 桌面为启用的应用组分配独立入口。为支持在线切换，使用中的代理商候选节点会写入临时内核配置。正常退出清理临时文件，异常终止可能残留。自动接管对公网 HTTP、TLS、QUIC 尝试从连接中恢复域名，交给上游解析，无需修改系统 DNS 或 Linux 配置。
 
 ## 发布正式版
 
@@ -126,7 +134,7 @@ Copy-Item target/release/slyne.exe desktop/target/release/
 
 ### Agent 管理桌面配置
 
-`slyne desktop --help` 显示可用子命令。管理命令返回 JSON，失败时同时返回非零退出码。命令使用与桌面相同的配置。加 `--dev` 选择独立的开发配置。桌面通过 Windows 文件通知同步更改。正在编辑时会延后到离开编辑器，保存遇到冲突会提示。正在运行的代理保持原有连接，点击「应用更改」后切换配置。
+`slyne desktop --help` 显示可用子命令。管理命令返回 JSON，失败时同时返回非零退出码。命令使用与桌面相同的配置。加 `--dev` 选择独立的开发配置。桌面通过 Windows 文件通知同步更改。正在编辑时会延后到离开编辑器，保存遇到冲突会提示。仅切换节点时由桌面在线应用，其他配置需要点击「应用更改」。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -134,12 +142,16 @@ Copy-Item target/release/slyne.exe desktop/target/release/
 | `slyne desktop show` / `plan` | 查询应用组、代理商和规则，或查看解析后的可执行文件和分配端口 |
 | `slyne desktop import-provider` / `set-rules` | 从文件或标准输入导入订阅，管理规则集 |
 | `slyne desktop set-app` / `enable-app` / `remove-app` | 用多个 `--exe` 添加入口，用 `--wsl "*"` 选择整个 WSL 虚拟机 |
+| `slyne desktop set-selector 工作订阅 日常 "Tokyo 01"` | 新建或调整选择器，配置应用时使用 `set-app` 的 `--selector 日常` |
+| `slyne desktop latency 工作订阅` | 按节点返回 JSON 行，可指定 `--index 1` 和 `--target github` |
+| `slyne desktop listen 工作订阅 --index 1 --port 21891` | 打开独立的本机临时代理入口，不改变当前接管 |
+| `slyne desktop import-provider 工作订阅 --refresh --preview` | 只读预览节点数、规则数和用量字段，去掉 `--preview` 保存 |
 | `slyne desktop set-runtime` | 选用已有内核，设置模式和起始端口 |
 | `slyne desktop run` / `status` / `stop` | 管理使用同一配置的会话 |
 | `slyne desktop wsl-list` / `wsl-exec` | 列出发行版，或为单个 WSL 命令传递代理 |
 | `slyne desktop wsl-info` | 显示 WSL 网络模式、可识别的宿主、过滤组件及会话状态 |
 | `Slyne.Desktop.exe --check-update` | 查询正式版更新，可供 Agent 读取，不下载安装包 |
 
-`Slyne.Desktop.exe --fixture apps` 将应用界面示例以 PNG 写到标准输出，不读取用户订阅或启动代理。也可预览 `empty`、`edit`、`rules`、`sources`、`source` 和 `settings`，末尾加 `compact` 查看紧凑窗口。
+`Slyne.Desktop.exe --fixture apps` 将应用界面示例以 PNG 写到标准输出，不读取用户订阅或启动代理。也可预览 `empty`、`edit`、`nodes`、`rules`、`sources`、`source` 和 `settings`，末尾加 `compact` 查看紧凑窗口。
 
 订阅的 HTTPS 链接可通过 `import-provider 名称 --stdin` 从标准输入读取，避免将链接放进命令参数。WSL 命令的输出和退出码原样返回。

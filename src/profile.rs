@@ -18,6 +18,7 @@ pub struct AppRule {
     pub wsl_distribution: Option<String>,
     pub provider: String,
     pub node: Option<String>,
+    pub selector: Option<String>,
     pub rule_set: Option<String>,
     pub enabled: bool,
     pub include_children: bool,
@@ -32,6 +33,7 @@ impl Default for AppRule {
             wsl_distribution: None,
             provider: String::new(),
             node: None,
+            selector: None,
             rule_set: None,
             enabled: true,
             include_children: true,
@@ -61,10 +63,21 @@ impl AppRule {
             .map_or_else(|| self.path.clone(), |name| format!("wsl:{name}"))
     }
 
-    pub fn engine_entry(&self) -> Value {
+    pub fn engine_entry(&self, providers: &[Provider]) -> Value {
+        let node = match &self.selector {
+            Some(selector) => Some(
+                providers
+                    .iter()
+                    .find(|p| p.name == self.provider)
+                    .and_then(|p| p.selectors.get(selector))
+                    .map(String::as_str)
+                    .unwrap_or(""),
+            ),
+            None => self.node.as_deref(),
+        };
         json!({
             "path": self.path, "members": self.members, "wsl_distribution": self.wsl_distribution,
-            "provider": self.provider, "node": self.node, "rule_set": self.rule_set,
+            "provider": self.provider, "node": node, "rule_set": self.rule_set,
             "enabled": self.enabled, "include_children": self.include_children,
         })
     }
@@ -94,6 +107,7 @@ pub struct RuleSet {
     pub proxy: Vec<String>,
     pub direct: Vec<String>,
     pub fallback: String,
+    pub imported: Option<crate::subscription::ClashRules>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +122,9 @@ pub struct Provider {
     pub default: Option<String>,
     pub file_name: String,
     pub secret: String,
+    pub selectors: std::collections::BTreeMap<String, String>,
+    pub quota: Option<crate::subscription::Quota>,
+    pub refreshed: u64,
 }
 
 impl Default for Provider {
@@ -122,11 +139,38 @@ impl Default for Provider {
             default: None,
             file_name: String::new(),
             secret: String::new(),
+            selectors: Default::default(),
+            quota: None,
+            refreshed: 0,
         }
     }
 }
 
 impl Provider {
+    pub fn set_selector(&mut self, name: &str, node: &str) -> Result<()> {
+        ensure!(
+            !name.is_empty()
+                && name.chars().count() <= 32
+                && !name.chars().any(char::is_control)
+                && name != "默认节点",
+            "选择器名称须为 1 到 32 个有效字符，不能使用“默认节点”。"
+        );
+        ensure!(
+            self.labels.iter().any(|n| n == node),
+            "节点已失效，请重新选择。"
+        );
+        self.selectors.insert(name.into(), node.into());
+        Ok(())
+    }
+    pub fn validate_selectors(&self) -> Result<()> {
+        for (name, node) in &self.selectors {
+            ensure!(
+                self.labels.contains(node),
+                "选择器「{name}」的节点已失效，请先更换节点。"
+            );
+        }
+        Ok(())
+    }
     pub fn config(&self, slot: usize) -> Value {
         let select = self
             .default
@@ -318,10 +362,73 @@ impl Profile {
         Ok(())
     }
 
+    #[allow(dead_code)] // Used by the desktop source editor.
+    pub fn detach_rules(&mut self, name: &str) {
+        for r in self
+            .sets
+            .iter_mut()
+            .filter_map(|s| s.imported.as_mut())
+            .filter(|r| r.source == name)
+        {
+            r.source.clear();
+        }
+    }
+
+    // Bind by source independently of the editable display name. Refresh only
+    // the imported layer, retaining local overrides and app references.
+    pub fn update_rules(
+        &mut self,
+        old: Option<&str>,
+        name: &str,
+        data: Option<crate::subscription::ClashRules>,
+    ) {
+        let existing = self.sets.iter_mut().find(|r| {
+            r.imported
+                .as_ref()
+                .is_some_and(|v| !v.source.is_empty() && Some(v.source.as_str()) == old)
+        });
+        let Some(mut data) = data.filter(|d| !d.entries.is_empty() || d.skipped == 0) else {
+            if let Some(rule) = existing {
+                rule.imported.as_mut().unwrap().source = name.into();
+            }
+            return;
+        };
+        data.source = name.into();
+        if let Some(rule) = existing {
+            if rule
+                .imported
+                .as_ref()
+                .is_some_and(|old| old.fallback == rule.fallback)
+            {
+                rule.fallback = data.fallback.clone();
+            }
+            rule.imported = Some(data);
+            return;
+        }
+        let base: String = name.chars().take(32).collect();
+        let mut title = format!("{base} · Clash");
+        for n in 2.. {
+            if !self
+                .sets
+                .iter()
+                .any(|r| r.name.eq_ignore_ascii_case(&title))
+            {
+                break;
+            }
+            title = format!("{base} · Clash {n}");
+        }
+        self.sets.push(RuleSet {
+            name: title,
+            fallback: data.fallback.clone(),
+            imported: Some(data),
+            ..Default::default()
+        });
+    }
+
     pub fn engine_json(&self) -> Value {
         json!({
-            "core": self.core, "proxifyre": self.filter, "port": self.port,
-            "apps": self.apps.iter().map(AppRule::engine_entry).collect::<Vec<_>>(),
+            "independent": true,"core": self.core, "proxifyre": self.filter, "port": self.port,
+            "apps": self.apps.iter().map(|app|app.engine_entry(&self.providers)).collect::<Vec<_>>(),
             "rule_sets": self.sets,
             "providers": self.providers.iter().enumerate().map(|(i, p)| p.config(i)).collect::<Vec<_>>(),
         })

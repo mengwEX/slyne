@@ -1,4 +1,6 @@
 use super::*;
+#[path = "nodes_ui.rs"]
+mod node_picker;
 use rune::{
     Color, Cx, El, Family, Pixels, ScrollSpec, TextStyle, col, el, row, secret_input, text,
     text_input,
@@ -33,6 +35,7 @@ symbol!(
 symbol!(POWER, "M12 2V12M6.2 5.5A9 9 0 1 0 17.8 5.5");
 symbol!(PLUS, "M12 5V19M5 12H19");
 symbol!(EDIT, "M4 16L16 4Q18 2 20 4Q22 6 20 8L8 20L3 21ZM14 6L18 10");
+symbol!(NODES, "M3 7H18M14 3L18 7L14 11M21 17H6M10 13L6 17L10 21");
 symbol!(TERMINAL, "M5 7L10 12L5 17M12 17H20");
 
 fn divider() -> El {
@@ -292,6 +295,55 @@ fn header(title: &str, subtitle: &str, action: Option<El>) -> El {
     }
 }
 
+fn bytes(n: u64) -> String {
+    let mut v = n as f64;
+    let mut unit = "B";
+    for next in ["KB", "MB", "GB", "TB", "PB"] {
+        if v < 1024. {
+            break;
+        }
+        unit = next;
+        v /= 1024.;
+    }
+    if v.fract() == 0. || v >= 100. {
+        format!("{v:.0} {unit}")
+    } else {
+        format!("{v:.2} {unit}")
+    }
+}
+
+fn traffic_panel(sample: Option<engine::Traffic>) -> El {
+    let rate = |n: Option<u64>| {
+        n.map(|v| format!("{}/s", bytes(v)))
+            .unwrap_or_else(|| "—".into())
+    };
+    let line = |title: &str, value: String, color: u32| {
+        row()
+            .w_full()
+            .center_y()
+            .child(label(title, 12., false, Color::srgba(color)))
+            .child(el().grow(1.))
+            .child(label(value, 12., true, white()))
+    };
+    col()
+        .w_full()
+        .px(10.)
+        .py(12.)
+        .gap(9.)
+        .radius(11.)
+        .fill(Color::srgba(0x22293fff))
+        .child(line("↓ 下载", rate(sample.map(|v| v.down)), 0x9dcbffff))
+        .child(line("↑ 上传", rate(sample.map(|v| v.up)), 0xc4b4ffff))
+        .child(el().w_full().h(1.).fill(Color::srgba(0x363f57ff)))
+        .child(line(
+            "本次流量",
+            sample
+                .map(|v| bytes(v.sent.saturating_add(v.received)))
+                .unwrap_or_else(|| "—".into()),
+            0xb0bad3ff,
+        ))
+}
+
 fn sidebar(s: &State) -> El {
     let active = s.app.is_some() && !s.busy;
     let faint = Color::srgba(0xaab3cdff);
@@ -307,6 +359,7 @@ fn sidebar(s: &State) -> El {
         .child(el().h(26.));
     for (page, id, caption, mark) in [
         (Page::Apps, "apps", "应用", &GRID),
+        (Page::Nodes, "nodes", "节点", &NODES),
         (Page::Rules, "rules", "规则集", &ROUTES),
         (Page::Sources, "sources", "代理商", &GLOBE),
         (Page::Setup, "setup", "设置", &SLIDERS),
@@ -404,6 +457,11 @@ fn sidebar(s: &State) -> El {
         "开发版".into()
     };
     nav.child(el().grow(1.))
+        .child(if s.ready {
+            traffic_panel(s.traffic)
+        } else {
+            el()
+        })
         .child(
             row()
                 .center_y()
@@ -430,6 +488,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         Editing::PickApp => app_picker(s),
         Editing::None => match s.page {
             Page::Apps => apps(s),
+            Page::Nodes => node_picker::view(s),
             Page::Sources => library(s, true),
             Page::Rules => library(s, false),
             Page::Setup => setup(s),
@@ -552,18 +611,21 @@ fn apps(s: &State) -> El {
         );
     for (index, app) in s.profile.apps.iter().enumerate() {
         let mode = app.rule_set.as_deref().unwrap_or("全局");
-        let node = app
-            .node
-            .as_deref()
-            .or_else(|| {
-                s.profile
-                    .providers
-                    .iter()
-                    .find(|p| p.name == app.provider)?
-                    .default
-                    .as_deref()
-            })
-            .unwrap_or("默认节点");
+        let p = s.profile.providers.iter().find(|p| p.name == app.provider);
+        let node = if let Some(key) = app.selector.as_ref() {
+            format!(
+                "{key}  ·  {}",
+                p.and_then(|p| p.selectors.get(key))
+                    .map(String::as_str)
+                    .unwrap_or("未选择")
+            )
+        } else {
+            app.node
+                .as_deref()
+                .or_else(|| p?.default.as_deref())
+                .unwrap_or("默认节点")
+                .to_owned()
+        };
         let port = s
             .ports
             .get(&app.target())
@@ -889,6 +951,7 @@ fn node_choices(s: &State, labels: &[String], default_for: Option<usize>) -> El 
                     }
                     s.show_result(result);
                 } else {
+                    s.draft_app.selector = None;
                     s.draft_app.node = Some(name.clone());
                 }
             })
@@ -929,6 +992,7 @@ fn app_editor(s: &State) -> El {
                 move |s, _| {
                     if s.draft_app.provider != name {
                         s.draft_app.provider = name.clone();
+                        s.draft_app.selector = None;
                         s.draft_app.node = None;
                         s.nodes_search = TextEdit::new("");
                     }
@@ -943,24 +1007,37 @@ fn app_editor(s: &State) -> El {
             nodes =
                 nodes.child(small(format!("SOCKS5 · {}:{}", p.host, p.upstream)).truncate_middle());
         } else {
-            let current = app
-                .node
-                .as_ref()
-                .or(p.default.as_ref())
-                .map(String::as_str)
-                .unwrap_or("未选择");
-            nodes = nodes
-                .child(small(format!("当前 · {current}")).truncate())
-                .child(
+            nodes = nodes.child(
+                choice(
+                    "node-default",
+                    format!("默认节点 · {}", p.default.as_deref().unwrap_or("未选择")),
+                    app.node.is_none() && app.selector.is_none(),
+                    !s.busy,
+                    |s, _| {
+                        s.draft_app.node = None;
+                        s.draft_app.selector = None;
+                    },
+                )
+                .w_full(),
+            );
+            for (i, (name, node)) in p.selectors.iter().enumerate() {
+                let key = name.clone();
+                nodes = nodes.child(
                     choice(
-                        "node-default",
-                        "跟随代理商默认节点",
-                        app.node.is_none(),
+                        format!("bind-{i}"),
+                        format!("{name} · {node}"),
+                        app.selector.as_ref() == Some(name),
                         !s.busy,
-                        |s, _| s.draft_app.node = None,
+                        move |s, _| {
+                            s.draft_app.selector = Some(key.clone());
+                            s.draft_app.node = None;
+                        },
                     )
                     .w_full(),
-                )
+                );
+            }
+            nodes = nodes
+                .child(small("在「节点」新建选择器，或在下方固定节点。").wrap_anywhere())
                 .child(node_choices(s, &p.labels, None));
         }
     }
@@ -1131,6 +1208,72 @@ fn app_editor(s: &State) -> El {
         .child(sections)
 }
 
+fn usage(p: &Provider) -> El {
+    let stamp = if p.refreshed == 0 {
+        "刷新订阅以获取用量".to_string()
+    } else {
+        windows::local_date(p.refreshed, true)
+            .map(|v| format!("更新于 {v}"))
+            .unwrap_or_default()
+    };
+    let q = p.quota.clone().unwrap_or_default();
+    let fmt = |v: Option<u64>| v.map(bytes).unwrap_or_else(|| "—".into());
+    let mut info = col().gap(9.).w_full();
+    if let (Some(used), Some(total)) = (q.used(), q.total.filter(|n| *n > 0)) {
+        let progress = (used as f32 / total as f32).min(1.);
+        let mut bar = row().w_full().h(6.).radius(3.).fill(pale());
+        if progress > 0. {
+            bar = bar.child(
+                el().h(6.)
+                    .w(0.)
+                    .grow(progress)
+                    .radius(3.)
+                    .fill(if progress >= 0.9 {
+                        Color::srgba(0xe4894dff)
+                    } else {
+                        accent()
+                    }),
+            );
+        }
+        info = info
+            .child(
+                row()
+                    .center_y()
+                    .w_full()
+                    .child(label(
+                        format!("剩余 {}", fmt(q.remaining())),
+                        14.,
+                        true,
+                        accent(),
+                    ))
+                    .child(el().grow(1.))
+                    .child(small(format!("已用 {} / {}", bytes(used), bytes(total)))),
+            )
+            .child(bar);
+    } else if q.upload.is_some() || q.download.is_some() || q.total.is_some() {
+        info = info.child(small(format!(
+            "已上传 {}   ·   已下载 {}   ·   总量 {}",
+            fmt(q.upload),
+            fmt(q.download),
+            fmt(q.total)
+        )));
+    } else if p.refreshed != 0 {
+        info = info.child(small("订阅未提供流量数据"));
+    }
+    let expiry = q
+        .expire
+        .and_then(|t| windows::local_date(t, false))
+        .map(|date| format!("{date} 到期"))
+        .unwrap_or_default();
+    info.child(
+        row()
+            .w_full()
+            .child(small(stamp))
+            .child(el().grow(1.))
+            .child(small(expiry)),
+    )
+}
+
 fn library(s: &State, providers: bool) -> El {
     let mut list = col().w_full().gap(10.);
     let rows: Vec<_> = if providers {
@@ -1157,11 +1300,20 @@ fn library(s: &State, providers: bool) -> El {
             .map(|r| {
                 (
                     r.name.clone(),
-                    format!(
-                        "{} 个代理域名 / {} 个直连域名",
-                        r.proxy.len(),
-                        r.direct.len()
-                    ),
+                    if let Some(m) = &r.imported {
+                        format!(
+                            "{} 条订阅规则   ·   {} 个远程来源   ·   跳过 {} 条",
+                            m.entries.len(),
+                            m.feeds.len(),
+                            m.skipped
+                        )
+                    } else {
+                        format!(
+                            "{} 个代理域名 / {} 个直连域名",
+                            r.proxy.len(),
+                            r.direct.len()
+                        )
+                    },
                 )
             })
             .collect()
@@ -1182,43 +1334,69 @@ fn library(s: &State, providers: bool) -> El {
         );
     }
     for (i, (name, detail)) in rows.into_iter().enumerate() {
-        list = list.child(
-            card().child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(12.)
-                    .child(
-                        row()
-                            .size(42., 42.)
-                            .radius(12.)
-                            .fill(pale())
-                            .center()
-                            .child(
-                                icon(if providers { &GLOBE } else { &ROUTES }, 21.).color(accent()),
-                            ),
-                    )
-                    .child(
-                        fluid()
-                            .gap(5.)
-                            .child(heading(name).truncate())
-                            .child(small(detail).truncate()),
-                    )
-                    .child(button(
-                        format!("library-edit-{i}"),
-                        "管理",
+        let refresh = providers && s.profile.providers[i].source != "socks";
+        let mut panel = card().child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(12.)
+                .child(
+                    row()
+                        .size(42., 42.)
+                        .radius(12.)
+                        .fill(pale())
+                        .center()
+                        .child(icon(if providers { &GLOBE } else { &ROUTES }, 21.).color(accent())),
+                )
+                .child(
+                    fluid()
+                        .gap(5.)
+                        .child(heading(name).truncate())
+                        .child(small(detail).truncate()),
+                )
+                .child(if refresh {
+                    button(
+                        format!("go-nodes-{i}"),
+                        "节点",
                         false,
                         !s.busy,
                         move |s, _| {
-                            if providers {
-                                s.edit_source(Some(i));
-                            } else {
-                                s.edit_rule(Some(i));
-                            }
+                            s.page(Page::Nodes);
+                            s.pick_provider(i);
                         },
-                    )),
-            ),
+                    )
+                } else {
+                    el()
+                })
+                .child(if refresh {
+                    button(
+                        format!("refresh-{i}"),
+                        "刷新",
+                        false,
+                        !s.busy,
+                        move |s, _| s.refresh_provider(i),
+                    )
+                } else {
+                    el()
+                })
+                .child(button(
+                    format!("library-edit-{i}"),
+                    "管理",
+                    false,
+                    !s.busy,
+                    move |s, _| {
+                        if providers {
+                            s.edit_source(Some(i));
+                        } else {
+                            s.edit_rule(Some(i));
+                        }
+                    },
+                )),
         );
+        if providers && s.profile.providers[i].source == "url" {
+            panel = panel.child(divider()).child(usage(&s.profile.providers[i]));
+        }
+        list = list.child(panel);
     }
     col()
         .w_full()
@@ -1259,6 +1437,8 @@ fn remove_from_library(s: &mut State, provider: bool, index: usize) -> Result<()
             !s.profile.apps.iter().any(|a| &a.provider == id),
             "仍有应用在使用此代理商。"
         );
+        s.nodes.reset();
+        profile.detach_rules(id);
         profile.providers.remove(index);
     } else {
         let id = &s.profile.sets[index].name;
@@ -1312,7 +1492,7 @@ fn rule_editor(s: &State) -> El {
         .gap(13.)
         .child(header(
             "规则集",
-            "域名按后缀匹配，包含子域。",
+            "手动域名优先，随后按订阅顺序匹配，最后使用默认策略。",
             Some(cancel(s)),
         ))
         .child(
@@ -1336,16 +1516,64 @@ fn rule_editor(s: &State) -> El {
                 ))
                 .child(button(
                     "fallback",
-                    if s.fallback_direct {
+                    if s.fallback_reject {
+                        "其余连接拒绝"
+                    } else if s.fallback_direct {
                         "其余连接直连"
                     } else {
                         "其余连接走代理"
                     },
                     false,
                     !s.busy,
-                    |s, _| s.fallback_direct = !s.fallback_direct,
+                    |s, _| {
+                        (s.fallback_direct, s.fallback_reject) = if s.fallback_direct {
+                            (false, true)
+                        } else if s.fallback_reject {
+                            (false, false)
+                        } else {
+                            (true, false)
+                        };
+                    },
                 ))
                 .child(actions),
+        )
+        .child(
+            if let Some(m) = s.original.and_then(|i| s.profile.sets[i].imported.as_ref()) {
+                let term = s.nodes_search.text.trim().to_ascii_lowercase();
+                let mut list = col().w_full().gap(6.);
+                let mut count = 0;
+                for line in m
+                    .entries
+                    .iter()
+                    .filter(|e| term.is_empty() || e.to_ascii_lowercase().contains(&term))
+                    .take(50)
+                {
+                    count += 1;
+                    list = list.child(small(line.replace(",SLYNE", ",应用节点")).truncate());
+                }
+                card()
+                    .child(heading(format!("订阅规则   ·   {} 条", m.entries.len())))
+                    .child(small(format!(
+                        "代理组使用应用所选节点。已跳过 {} 条不支持的规则。",
+                        m.skipped
+                    )))
+                    .child(field(
+                        "rule-search",
+                        "搜索规则（最多显示前 50 条）",
+                        &s.nodes_search,
+                        false,
+                        |s| &mut s.nodes_search,
+                    ))
+                    .child(if count == 0 {
+                        small("没有匹配的规则")
+                    } else {
+                        list.h((count as f32 * 26.).min(215.))
+                            .min_h(0.)
+                            .scroll(ScrollSpec::default())
+                    })
+            } else {
+                el()
+            },
         )
 }
 
@@ -1650,10 +1878,46 @@ fn setup(s: &State) -> El {
     let access = card()
         .child(heading("接入方式"))
         .child(modes)
+        .child(if !s.profile.local {
+            row()
+                .w_full()
+                .center_y()
+                .gap(12.)
+                .child(
+                    fluid()
+                        .gap(4.)
+                        .child(label("打开时申请管理员权限", 14., true, ink()))
+                        .child(small("每次打开由 Windows 确认，窗口内重连无需再次授权。")),
+                )
+                .child(switch(
+                    "elevate".into(),
+                    "打开时申请管理员权限".into(),
+                    s.elevate_on_open,
+                    !s.busy,
+                    |s, _| {
+                        let path = s.root.join("admin-on-open");
+                        let result = if s.elevate_on_open {
+                            std::fs::remove_file(path)
+                        } else {
+                            std::fs::write(path, b"")
+                        };
+                        match result {
+                            Ok(()) => s.elevate_on_open = !s.elevate_on_open,
+                            Err(e) => s.note(e.to_string()),
+                        }
+                    },
+                ))
+        } else {
+            el()
+        })
         .child(small(if s.profile.local {
             "应用通过分配的本地端口主动连接，不需要驱动。"
         } else {
-            "默认使用当前权限。需要代理高权限应用或跟踪已退出的父进程时，可选择管理员启动。"
+            if windows::admin() {
+                "当前以管理员权限运行，可跟踪高权限应用及子进程。"
+            } else {
+                "当前使用普通权限，部分高权限应用和短暂运行的父进程可能无法识别。"
+            }
         }))
         .child(
             row()

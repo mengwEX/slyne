@@ -6,10 +6,13 @@ mod engine;
 mod inventory;
 #[path = "../../src/profile.rs"]
 mod profile;
+mod selectors;
 #[path = "../../src/session.rs"]
 #[allow(dead_code)]
 mod session;
 mod stories;
+#[path = "../../src/subscription.rs"]
+mod subscription;
 #[path = "../../src/targets.rs"]
 mod targets;
 mod ui;
@@ -42,6 +45,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Apps,
+    Nodes,
     Sources,
     Rules,
     Setup,
@@ -78,6 +82,9 @@ struct State {
     upstream: TextEdit,
     url: SecretInput,
     fallback_direct: bool,
+    fallback_reject: bool,
+    elevate_on_open: bool,
+    traffic: Option<engine::Traffic>,
     search: TextEdit,
     inventory: Vec<inventory::Application>,
     nodes_search: TextEdit,
@@ -91,7 +98,8 @@ struct State {
     stopping: bool,
     pending: bool,
     resume: bool,
-    stop: Option<mpsc::Sender<()>>,
+    stop: Option<mpsc::Sender<engine::Changes>>,
+    nodes: selectors::Panel,
     sync_waiting: bool,
     retry_update: bool,
     ports: HashMap<String, u16>,
@@ -123,6 +131,9 @@ impl Default for State {
             upstream: TextEdit::new("1080"),
             url: SecretInput::new(""),
             fallback_direct: false,
+            fallback_reject: false,
+            elevate_on_open: false,
+            traffic: None,
             search: TextEdit::new(""),
             inventory: vec![],
             nodes_search: TextEdit::new(""),
@@ -137,6 +148,7 @@ impl Default for State {
             pending: false,
             resume: false,
             stop: None,
+            nodes: Default::default(),
             sync_waiting: false,
             retry_update: false,
             ports: HashMap::new(),
@@ -158,6 +170,8 @@ impl State {
     }
 
     fn page(&mut self, page: Page) {
+        self.nodes.cancel();
+        self.nodes_search = TextEdit::new("");
         self.page = page;
         self.original = None;
         self.confirm_delete = false;
@@ -208,6 +222,26 @@ impl State {
         });
     }
 
+    fn accept_profile(&mut self, next: Profile) {
+        if self.stop.is_some() && !self.pending {
+            let live = self.ready
+                && !self.stopping
+                && engine::changes(&self.profile, &next).is_some_and(|changes| {
+                    changes.is_empty()
+                        || self
+                            .stop
+                            .as_ref()
+                            .is_some_and(|tx| tx.send(changes).is_ok())
+                });
+            self.pending = !live;
+        }
+        self.profile = next;
+        self.load_icons();
+        if self.stop.is_some() && !self.profile.apps.iter().any(|a| a.enabled) {
+            self.stop(false);
+        }
+    }
+
     fn persist(&mut self, next: Profile) -> Result<()> {
         if next == self.profile {
             return Ok(());
@@ -217,14 +251,7 @@ impl State {
             self.flush_external();
             return Err(error);
         }
-        self.profile = next;
-        self.load_icons();
-        if self.stop.is_some() {
-            self.pending = true;
-            if !self.profile.apps.iter().any(|a| a.enabled) {
-                self.stop(false);
-            }
-        }
+        self.accept_profile(next);
         Ok(())
     }
 
@@ -243,15 +270,12 @@ impl State {
         if saved == self.profile {
             return Ok(false);
         }
-        self.profile = saved;
-        self.load_icons();
+        self.nodes.reset();
+        self.accept_profile(saved);
         self.base_port = TextEdit::new(&self.profile.port.to_string());
         self.editing = Editing::None;
         self.missing = download::missing(&self.profile);
-        self.pending = self.stop.is_some();
-        if self.pending && !self.profile.apps.iter().any(|a| a.enabled) {
-            self.stop(false);
-        }
+
         Ok(true)
     }
 
@@ -321,9 +345,15 @@ impl State {
             match engine::start(&profile, move |event| {
                 target.update(move |s, tx| s.engine_event(event, tx));
             }) {
-                Ok(input) => {
-                    let _ = closed.recv();
-                    drop(input);
+                Ok(mut input) => {
+                    use std::io::Write;
+                    while let Ok(changes) = closed.recv() {
+                        if serde_json::to_writer(&mut input, &changes).is_err()
+                            || input.write_all(b"\n").is_err()
+                        {
+                            break;
+                        }
+                    }
                 }
                 Err(error) => {
                     handle.update(move |s, tx| s.engine_event(Event::Ended(Err(error)), tx))
@@ -375,7 +405,19 @@ impl State {
                 self.message.clear();
             }
             Event::Ready(_) => {}
+            Event::Switched(ok) => {
+                if !ok && !self.stopping {
+                    self.pending = true;
+                    self.note("节点未能在线切换。原会话仍在运行，请检查节点是否支持 UDP。");
+                }
+            }
+            Event::Traffic(sample) => {
+                if self.ready && !self.stopping {
+                    self.traffic = sample;
+                }
+            }
             Event::Ended(result) => {
+                self.traffic = None;
                 drop(self.stop.take());
                 self.ready = false;
                 self.pending = false;
@@ -668,6 +710,8 @@ impl State {
         self.proxy_domains = TextEdit::new(&value.proxy.join("\n"));
         self.direct_domains = TextEdit::new(&value.direct.join("\n"));
         self.fallback_direct = value.fallback == "direct";
+        self.fallback_reject = value.fallback == "reject";
+        self.nodes_search = TextEdit::new("");
         self.editing = Editing::Rule;
         self.message.clear();
     }
@@ -712,7 +756,12 @@ impl State {
             name: name.clone(),
             proxy,
             direct,
-            fallback: if self.fallback_direct {
+            imported: self
+                .original
+                .and_then(|i| self.profile.sets[i].imported.clone()),
+            fallback: if self.fallback_reject {
+                "reject"
+            } else if self.fallback_direct {
                 "direct"
             } else {
                 "proxy"
@@ -775,7 +824,9 @@ impl State {
                 p.name = p.host.clone();
             }
             self.unique_name(&p.name, true)?;
-            return self.write_source(self.original, p);
+            p.quota = None;
+            p.refreshed = 0;
+            return self.write_source(self.original, p, None);
         }
 
         let secret = self.url.take_secret();
@@ -811,13 +862,45 @@ impl State {
         self.job(
             "正在读取订阅…",
             move || engine::import(p, link),
-            move |s, imported, _| s.write_source(index, imported),
+            move |s, (imported, rules), _| s.write_source(index, imported, rules),
         );
         Ok(())
     }
 
-    fn write_source(&mut self, index: Option<usize>, value: Provider) -> Result<()> {
+    fn refresh_provider(&mut self, i: usize) {
+        let p = self.profile.providers[i].clone();
+        self.job(
+            "正在刷新订阅…",
+            move || {
+                let link = if p.source == "url" {
+                    Some(vault::open_text(&p.secret)?)
+                } else {
+                    None
+                };
+                engine::import(p, link)
+            },
+            move |s, (p, rules), _| s.write_source(Some(i), p, rules),
+        );
+    }
+
+    fn write_source(
+        &mut self,
+        index: Option<usize>,
+        value: Provider,
+        rules: Option<subscription::ClashRules>,
+    ) -> Result<()> {
+        value.validate_selectors()?;
+        self.nodes.reset();
         let mut next = self.profile.clone();
+        let skipped = rules.as_ref().map_or(0, |r| r.skipped);
+        let old = index.map(|i| self.profile.providers[i].name.as_str());
+        if value.source == "socks" {
+            if let Some(name) = old {
+                next.detach_rules(name);
+            }
+        } else {
+            next.update_rules(old, &value.name, rules);
+        }
         if let Some(i) = index {
             let old = next.providers[i].name.clone();
             for app in next.apps.iter_mut().filter(|a| a.provider == old) {
@@ -834,6 +917,9 @@ impl State {
             next.providers.push(value);
         }
         self.persist(next)?;
+        if skipped > 0 {
+            self.note(format!("已保存订阅，跳过 {skipped} 条不支持的规则。"));
+        }
         self.editing = Editing::None;
         Ok(())
     }
@@ -1031,15 +1117,29 @@ impl State {
 fn launch() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let elevated_start = args.first().is_some_and(|x| x == "--start-as-admin");
-    if elevated_start {
+    let elevated = elevated_start || args.first().is_some_and(|x| x == "--open-as-admin");
+    if elevated {
         ensure!(
             windows::admin() && args.get(1) == Some(&windows::user_sid()?),
             "请使用同一 Windows 账户的管理员授权。"
         );
     }
-    let _instance = windows::instance(CHANNEL, elevated_start)?;
+    let _instance = windows::instance(CHANNEL, elevated)?;
     let root = Profile::root(CHANNEL)?;
     let (profile, changes) = Profile::load_with_changes(&root)?;
+    let elevate_on_open = root.join("admin-on-open").is_file();
+    let request_admin = elevate_on_open && !profile.local && !windows::admin();
+    if request_admin
+        && windows::shell(
+            std::env::current_exe()?,
+            &format!("--open-as-admin {}", windows::user_sid()?),
+            true,
+            false,
+        )
+        .is_ok()
+    {
+        return Ok(());
+    }
     rune::set_app_icon_resource(1);
     let app = App::new(AppSpec {
         min_size: Some((940.0, 590.0)),
@@ -1112,6 +1212,8 @@ fn launch() -> Result<()> {
         handle.update(move |s, tx| {
             s.profile = profile;
             s.root = root;
+            s.elevate_on_open=elevate_on_open;
+            if request_admin {s.note("未获得管理员授权，已用普通权限打开。");}
             if !changes.is_empty() {
                 s.note(format!("已整理旧配置（{}）。重复应用优先保留启用项中最后添加的设置，首次保存会备份原文件。", changes.join("、")));
             }

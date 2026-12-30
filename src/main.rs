@@ -1,16 +1,21 @@
+mod clash;
 mod config;
 #[cfg(windows)]
 mod desktop_cli;
 mod import;
 #[cfg(windows)]
 mod inventory;
+#[cfg(windows)]
+mod latency;
 mod nodes;
 #[cfg(windows)]
 mod profile;
 mod runtime;
 #[cfg(windows)]
 mod session;
+mod subscription;
 mod targets;
+mod traffic;
 mod vault;
 #[cfg(windows)]
 mod wsl;
@@ -75,6 +80,9 @@ enum Cmd {
     Run {
         #[arg(long)]
         local: bool,
+        /// Emit aggregate speed and byte counters after readiness.
+        #[arg(long, requires = "stdio")]
+        traffic: bool,
         /// Emit readiness as JSON. Stop on stdin EOF or newline.
         #[arg(long)]
         stdio: bool,
@@ -150,9 +158,14 @@ fn execute(args: Args) -> Result<()> {
     }
     .context("无法解析配置，请检查键名、引号和数组。旧版全机规则需要迁移为 apps")?;
     if let Cmd::Nodes { import } = args.cmd {
-        let (nodes, skipped) = nodes::load_nodes(s.providers.first().context("尚未添加代理商")?)?;
+        let mut metadata = subscription::Subscription::default();
+        let (nodes, skipped) = nodes::load_with_metadata(
+            s.providers.first().context("尚未添加代理商")?,
+            &mut metadata,
+        )?;
         let mut report = json!({"schema":2,"ok":true,"nodes":nodes.len(),"skipped":skipped});
         if import {
+            report["metadata"] = json!(metadata);
             report["labels"] = json!(nodes.iter().map(|n| &n["name"]).collect::<Vec<_>>());
             report["catalog"] = json!(vault::seal(&nodes)?);
         }
@@ -174,6 +187,7 @@ fn execute(args: Args) -> Result<()> {
         } => Some(channel.root()?),
         _ => session,
     };
+    let meter = matches!(&args.cmd, Cmd::Run { traffic: true, .. });
     let (local, check, json, stdio) = match args.cmd {
         Cmd::Plan => {
             println!(
@@ -225,7 +239,16 @@ fn execute(args: Args) -> Result<()> {
         Cmd::Run { local, stdio, .. } => (local, false, false, stdio),
         _ => unreachable!(),
     };
-    run_config(&s, &plan, local, check, json, stdio, session.as_deref())
+    run_config(
+        &s,
+        &plan,
+        local,
+        check,
+        json,
+        stdio,
+        session.as_deref(),
+        meter,
+    )
 }
 
 fn run_config(
@@ -236,6 +259,7 @@ fn run_config(
     json: bool,
     stdio: bool,
     session: Option<&Path>,
+    meter: bool,
 ) -> Result<()> {
     let local = local || !plan.requires_filter();
     ensure!(
@@ -243,9 +267,16 @@ fn run_config(
         "自动接管仅支持 Windows，请使用 --local"
     );
     let desktop_port = session.map(|_| plan.desktop_port()).transpose()?;
-    let (yaml, len, skipped) = plan.mihomo(s, local, desktop_port)?;
+    let (mut yaml, len, skipped) = plan.mihomo(s, local, desktop_port, meter)?;
     let ports: Vec<_> = plan.0.iter().map(|r| r.port).collect();
     let count: usize = plan.0.iter().map(|r| r.apps.len()).sum();
+    let meter = if meter {
+        let mut taken = ports.clone();
+        taken.extend(desktop_port);
+        Some(traffic::Meter::configure(&mut yaml, &taken)?)
+    } else {
+        None
+    };
     let dir = tempfile::Builder::new().prefix("slyne-").tempdir()?;
     let cfg = dir.path().join("slyne.yaml");
     std::fs::write(&cfg, yaml)?;
@@ -274,5 +305,15 @@ fn run_config(
         }
         return Ok(());
     }
-    runtime::run(s, plan, core, dir.path(), local, stdio, report, session)
+    runtime::run(
+        s,
+        plan,
+        core,
+        dir.path(),
+        local,
+        stdio,
+        report,
+        session,
+        meter,
+    )
 }

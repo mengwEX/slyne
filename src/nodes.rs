@@ -1,4 +1,4 @@
-use crate::config::Provider;
+use crate::{config::Provider, subscription::Subscription};
 use anyhow::{Context, Result, ensure};
 use serde_yaml_ng::{Mapping, Value};
 use std::{io::Read, time::Duration};
@@ -12,6 +12,10 @@ fn set(m: &mut Mapping, k: &str, v: impl Into<Value>) {
 }
 
 pub fn load_nodes(s: &Provider) -> Result<(Vec<Value>, usize)> {
+    load_with_metadata(s, &mut Subscription::default())
+}
+
+pub fn load_with_metadata(s: &Provider, meta: &mut Subscription) -> Result<(Vec<Value>, usize)> {
     if let Some(token) = &s.catalog {
         return sanitize_nodes(crate::vault::open(token)?);
     }
@@ -27,12 +31,19 @@ pub fn load_nodes(s: &Provider) -> Result<(Vec<Value>, usize)> {
             "订阅环境变量应以 SLYNE_SUBSCRIPTION_ 开头"
         );
         let link = std::env::var(key).context("未提供代理商对应的订阅环境变量")?;
-        Some(fetch_subscription(&link, s.bootstrap_proxy.as_deref())?)
+        Some(fetch_subscription(
+            &link,
+            s.bootstrap_proxy.as_deref(),
+            meta,
+        )?)
     } else {
         None
     };
     if let Some(bytes) = input {
-        all.extend(parse_subscription(&bytes)?);
+        all.extend(crate::import::parse(&bytes, meta)?);
+        meta.refreshed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
     }
     ensure!(
         !all.is_empty(),
@@ -41,7 +52,11 @@ pub fn load_nodes(s: &Provider) -> Result<(Vec<Value>, usize)> {
     sanitize_nodes(all)
 }
 
-pub fn fetch_subscription(link: &str, via: Option<&str>) -> Result<Vec<u8>> {
+pub fn fetch_subscription(
+    link: &str,
+    via: Option<&str>,
+    meta: &mut Subscription,
+) -> Result<Vec<u8>> {
     let link = reqwest::Url::parse(link).map_err(|_| anyhow::anyhow!("订阅 URL 无效"))?;
     ensure!(
         link.scheme() == "https" && link.username().is_empty() && link.password().is_none(),
@@ -70,13 +85,12 @@ pub fn fetch_subscription(link: &str, via: Option<&str>) -> Result<Vec<u8>> {
         "订阅返回 HTTP {}；请使用直接返回节点配置的订阅链接",
         response.status()
     );
+    meta.quota = response
+        .headers()
+        .get("subscription-userinfo")
+        .and_then(|h| h.to_str().ok())
+        .and_then(crate::clash::quota);
     read_bounded(response)
-}
-
-#[cfg(windows)]
-pub fn from_link(link: &str, via: Option<&str>) -> Result<(Vec<Value>, usize)> {
-    let data = fetch_subscription(link, via)?;
-    sanitize_nodes(parse_subscription(&data)?)
 }
 
 fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
@@ -88,7 +102,6 @@ fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
     ensure!((b.len() as u64) <= MAX_BYTES, "订阅超过 2 MiB");
     Ok(b)
 }
-pub use crate::import::parse as parse_subscription;
 pub fn sanitize_nodes(input: Vec<Value>) -> Result<(Vec<Value>, usize)> {
     ensure!(input.len() <= 512, "节点数量超过 512");
     let total = input.len();
